@@ -123,6 +123,20 @@ describe('OverviewView', () => {
     expect(screen.getByText('RAM 25% of 2.0 GB')).toBeInTheDocument();
     expect(screen.getByText('CPU 1 core')).toBeInTheDocument();
     expect(screen.getByText('RAM 2.0 GB')).toBeInTheDocument();
+    expect(screen.getByText('0 VMs · 1 LXC running')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['1 core', { sockets: 1, cores: 1, cpus: 1 }],
+    ['1 core · 2 threads', { sockets: 1, cores: 1, cpus: 2 }],
+    ['6 cores', { sockets: 1, cores: 6, cpus: 6 }],
+    ['2 processors · 32 threads', { sockets: 2, cores: 8, cpus: 32 }],
+    ['8 threads', undefined],
+  ])('describes the processor as "%s"', async (text, cpuinfo) => {
+    fakeNexus();
+    render(view({ overview: { ...overview(), nodes: [{ node: 'pve', status: 'online', maxcpu: 8, details: { cpu: 0.1, cpuinfo } }] } }));
+    await screen.findByText('Up to date');
+    expect(screen.getByText('Processor').closest('section')).toHaveTextContent(new RegExp(`CPU${text}$`));
   });
 
   it('names nodes that are offline', async () => {

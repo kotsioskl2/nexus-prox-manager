@@ -30,6 +30,7 @@ import {
   isStorageAvailable,
   pct,
   pickPrimaryNode,
+  plural,
   taskTone,
 } from '../lib/format';
 import { hasCpuReading, nodeCpuPercent } from '../lib/power';
@@ -74,8 +75,8 @@ function describeCores(cpuinfo: NodeDetails['cpuinfo'], maxcpu?: number): string
   const [sockets, cores, threads] = [cpuinfo?.sockets, cpuinfo?.cores, cpuinfo?.cpus ?? maxcpu].map((n) => Number(n) || 0);
   if (!threads) return '';
   if (sockets > 1) return `${sockets} processors · ${threads} threads`;
-  if (!cores) return `${threads} threads`;
-  return cores < threads ? `${cores} cores · ${threads} threads` : `${cores} cores`;
+  if (!cores) return plural(threads, 'thread');
+  return cores < threads ? `${plural(cores, 'core')} · ${threads} threads` : plural(cores, 'core');
 }
 
 const storageSize = (s: ProxmoxResource) => Number(s.maxdisk ?? s.total) || 0;
@@ -372,7 +373,7 @@ export function OverviewView({
           </div>
           <div className={cn('flex items-center gap-1.5 text-xs mt-4', connection === 'online' ? 'text-emerald-400' : 'text-[var(--text-soft)]')}>
             <span className={cn('w-2 h-2 rounded-full', conn.dot)} />
-            {overview ? `${vmsRunning} VMs · ${ctsRunning} LXCs running` : 'No data yet'}
+            {overview ? `${plural(vmsRunning, 'VM')} · ${plural(ctsRunning, 'LXC')} running` : 'No data yet'}
           </div>
         </Card>
       </div>
@@ -550,7 +551,7 @@ export function OverviewView({
                 const running = isRunning(g.status);
                 const gCpu = Math.min(100, Number(g.cpu || 0) * 100);
                 const gRam = pct(g.mem, g.maxmem);
-                const gCores = g.maxcpu ? `${g.maxcpu} core${g.maxcpu === 1 ? '' : 's'}` : '';
+                const gCores = g.maxcpu ? plural(g.maxcpu, 'core') : '';
                 return (
                   <div
                     key={g.id || `${g.type}:${g.node}:${g.vmid}`}

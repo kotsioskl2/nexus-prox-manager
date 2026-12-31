@@ -15,6 +15,9 @@ export function formatPercent(value: number): string {
   return `${value > 0 && value < 9.95 ? value.toFixed(1) : Math.round(value)}%`;
 }
 
+/** "1 core", "4 cores". */
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
 /** "Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz" → "Intel Core i7-6700 @ 3.40GHz". */
 export function formatCpuModel(model?: string): string {
   if (!model || model === 'unknown') return '';

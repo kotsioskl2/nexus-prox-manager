@@ -23,7 +23,7 @@ const STATUS = {
 const OVERVIEW = {
   connected: true,
   version: { version: '9.1' },
-  nodes: [{ node: 'pve', status: 'online', cpu: 0.44, maxcpu: 6, details: { cpu: 0.44, cpus: 6, memory: { used: 4e9, total: 16e9 } } }],
+  nodes: [{ node: 'pve', status: 'online', cpu: 0.44, maxcpu: 6, details: { cpu: 0.44, memory: { used: 4e9, total: 16e9 } } }],
   resources: [
     { id: 'qemu/100', type: 'qemu', vmid: 100, name: 'web', node: 'pve', status: 'running' },
     { id: 'qemu/900', type: 'qemu', vmid: 900, name: 'debian-template', node: 'pve', status: 'stopped', template: 1 },
