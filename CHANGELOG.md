@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.15.1 — Fix black screen on boot (React hook order) & data: font CSP — 2026-12-31
+- Fixed React error #310 (`Rendered more hooks than during the previous render`) caused by `refreshStatus` `useCallback` appearing after early `if (!booted)` / `if (authNeeded)` returns in `web/src/App.tsx`.
+- Added `data:` to `font-src` CSP directive in `src/server.js` so Vite-inlined `.woff2` font subsets load with zero CSP warnings.
+- Added `web/src/test/App.test.tsx` to cover the full boot-to-Overview transition in CI.
+
 ## 2.15.0 — Appearance Studio, live features, GHCR, and automated UI/mock tests — 2026-12-31
 - **Appearance Studio & UI modernization:** Added 6 live-switchable accent palettes (`Indigo`, `Cyan`, `Emerald`, `Ocean`, `Amber`, `Rose`), 3 surface themes (`Slate Dark`, `Midnight OLED`, `Pearl Light`), and `Comfortable` / `Compact` density modes via the header popover and Settings. Upgraded `BrandMark`, hero Overview banner, frosted glass cards, dynamic Recharts series colors, and live CPU/RAM mini bars in the sidebar.
 - **New features:**

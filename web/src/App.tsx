@@ -93,7 +93,7 @@ class ErrorBoundary extends React.Component<
 export default function App() {
   const [authNeeded, setAuthNeeded] = useState(false);
   const [booted, setBooted] = useState(false);
-  const [version, setVersion] = useState('2.15.0');
+  const [version, setVersion] = useState('2.15.1');
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [automation, setAutomation] = useState<AutomationResponse | null>(null);
@@ -317,6 +317,15 @@ export default function App() {
     [navigate]
   );
 
+  const refreshStatus = useCallback(async () => {
+    try {
+      const st = await api<StatusResponse>('/api/status');
+      setStatus(st);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   async function logout() {
     try {
       await api('/api/auth/logout', { method: 'POST', body: '{}' });
@@ -364,15 +373,6 @@ export default function App() {
   const nodeMemTotal = Number(primaryNode?.details?.memory?.total ?? primaryNode?.maxmem ?? 0);
   const nodeMemPct = nodeMemTotal > 0 ? Math.min(100, (nodeMemUsed / nodeMemTotal) * 100) : 0;
   const guestCount = (overview?.resources || []).filter((r) => r.type === 'qemu' || r.type === 'lxc').length;
-
-  const refreshStatus = useCallback(async () => {
-    try {
-      const st = await api<StatusResponse>('/api/status');
-      setStatus(st);
-    } catch {
-      // ignore
-    }
-  }, []);
 
   return (
     <ErrorBoundary>
