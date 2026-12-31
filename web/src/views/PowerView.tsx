@@ -3,8 +3,10 @@ import {
   BatteryCharging,
   Copy,
   Euro,
+  ExternalLink,
   Leaf,
   Plug,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Zap,
@@ -18,6 +20,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { api } from '../lib/api';
 import { cn } from '../lib/format';
 import { Badge, Button, Card, CardHeader, Field, Meter } from '../components/ui';
 import type { AutomationResponse, OverviewResponse } from '../types';
@@ -45,6 +48,7 @@ export interface PowerConfig {
   carbonGPerKwh: number;
   upsWh: number;
   upsEfficiency: number;
+  autoSyncEac: boolean;
 }
 
 export const DEFAULT_POWER_CONFIG: PowerConfig = {
@@ -57,11 +61,11 @@ export const DEFAULT_POWER_CONFIG: PowerConfig = {
   measuredWatts: 22,
   hoursPerDay: 24,
   tariffMode: 'eac',
-  flatRateEur: 0.30,
-  // EAC Cyprus Domestic Tariff Code 01 (2026 baseline, editable)
+  flatRateEur: 0.34,
+  // EAC Cyprus Domestic Tariff Code 01 (Dec 2026 baseline, editable & auto-synced)
   energyEur: 0.1789,
   networkEur: 0.0393,
-  fuelAdjEur: 0.06,
+  fuelAdjEur: 0.0963, // Dec 2026: 9.63 c/kWh (Nov 2026: 9.73 c/kWh)
   psoEur: 0.0005,
   resLevyEur: 0.005, // VAT-exempt
   vatPct: 5, // Reduced residential electricity VAT in Cyprus (through Mar 31, 2027)
@@ -71,7 +75,15 @@ export const DEFAULT_POWER_CONFIG: PowerConfig = {
   carbonGPerKwh: 505, // Cyprus grid 2025 avg gCO2e/kWh
   upsWh: 360, // ~600VA UPS usable estimate
   upsEfficiency: 85,
+  autoSyncEac: true,
 };
+
+const FAC_PRESETS = [
+  { label: 'Dec 2026 (9.63c)', val: 0.0963 },
+  { label: 'Nov 2026 (9.73c)', val: 0.0973 },
+  { label: '2026 avg (6.00c)', val: 0.06 },
+  { label: '2026 low (2.38c)', val: 0.0238 },
+];
 
 const HARDWARE_PRESETS = [
   { id: 'mini', label: 'Mini PC (N100)', idle: 6, load: 20, eff: 90 },
@@ -87,7 +99,12 @@ const UPS_PRESETS = [
   { label: '1500VA', wh: 820 },
 ];
 
-const STORAGE_KEY = 'nexus_power_cfg_v1';
+const STORAGE_KEY = 'nexus_power_cfg_v2';
+const LEGACY_STORAGE_KEY = 'nexus_power_cfg_v1';
+
+export function formatRateEur(value: number): string {
+  return (Math.round(((Number(value) || 0) + 1e-12) * 10000) / 10000).toFixed(4);
+}
 
 export function computeEffectiveRateEur(cfg: PowerConfig): {
   allInPerKwh: number;
@@ -140,13 +157,35 @@ export function estimateWallWatts(cpuPct: number, cfg: PowerConfig): number {
 function loadConfig(): PowerConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_POWER_CONFIG;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return DEFAULT_POWER_CONFIG;
-    return { ...DEFAULT_POWER_CONFIG, ...parsed };
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return { ...DEFAULT_POWER_CONFIG, ...parsed };
+    }
+    const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw);
+      if (legacy && typeof legacy === 'object') {
+        // Carry over hardware calibration while refreshing EAC tariff to Dec 2026 defaults.
+        return {
+          ...DEFAULT_POWER_CONFIG,
+          mode: legacy.mode === 'measured' ? 'measured' : 'estimate',
+          preset: typeof legacy.preset === 'string' ? legacy.preset : DEFAULT_POWER_CONFIG.preset,
+          idleWatts: Number(legacy.idleWatts) || DEFAULT_POWER_CONFIG.idleWatts,
+          loadWatts: Number(legacy.loadWatts) || DEFAULT_POWER_CONFIG.loadWatts,
+          extraWatts: Number(legacy.extraWatts) || 0,
+          psuEfficiency: Number(legacy.psuEfficiency) || DEFAULT_POWER_CONFIG.psuEfficiency,
+          measuredWatts: Number(legacy.measuredWatts) || DEFAULT_POWER_CONFIG.measuredWatts,
+          hoursPerDay: Number(legacy.hoursPerDay) || 24,
+          includeFixed: Boolean(legacy.includeFixed),
+          upsWh: Number(legacy.upsWh) || DEFAULT_POWER_CONFIG.upsWh,
+          upsEfficiency: Number(legacy.upsEfficiency) || DEFAULT_POWER_CONFIG.upsEfficiency,
+        };
+      }
+    }
   } catch {
-    return DEFAULT_POWER_CONFIG;
+    // ignore storage errors
   }
+  return DEFAULT_POWER_CONFIG;
 }
 
 export function PowerView({
@@ -159,6 +198,8 @@ export function PowerView({
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }) {
   const [cfg, setCfg] = useState<PowerConfig>(loadConfig);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMeta, setSyncMeta] = useState<{ source: string; month: string; sourceUrl?: string } | null>(null);
 
   useEffect(() => {
     try {
@@ -167,6 +208,44 @@ export function PowerView({
       // ignore storage errors
     }
   }, [cfg]);
+
+  async function syncEacRate(force = false) {
+    setSyncing(true);
+    try {
+      const res = await api<any>(`/api/power/eac-rate${force ? '?refresh=1' : ''}`);
+      const t = res?.tariff;
+      if (!t) throw new Error('No EAC tariff data available.');
+      setCfg((prev) => ({
+        ...prev,
+        energyEur: t.energyEur,
+        networkEur: t.networkEur,
+        fuelAdjEur: t.fuelAdjEur,
+        psoEur: t.psoEur,
+        resLevyEur: t.resLevyEur,
+        vatPct: t.vatPct,
+        fixedSupplyBiMonthly: t.fixedSupplyBiMonthly,
+        fixedMeterBiMonthly: t.fixedMeterBiMonthly,
+        carbonGPerKwh: t.carbonGPerKwh,
+      }));
+      setSyncMeta({ source: res.source || 'bundled', month: t.effectiveMonth || '', sourceUrl: t.sourceUrl });
+      if (force) {
+        const syncedRate =
+          (t.energyEur + t.networkEur + t.fuelAdjEur + t.psoEur) * (1 + t.vatPct / 100) +
+          t.resLevyEur;
+        toast(`Synced EAC Tariff 01 (${t.effectiveMonth || 'latest'} · €${formatRateEur(syncedRate)}/kWh).`);
+      }
+    } catch (err: any) {
+      if (force) toast(err?.message || 'Could not sync EAC tariff.', 'error');
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!cfg.autoSyncEac) return;
+    syncEacRate(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cfg.autoSyncEac]);
 
   const update = <K extends keyof PowerConfig>(key: K, value: PowerConfig[K]) => {
     setCfg((prev) => ({ ...prev, [key]: value }));
@@ -253,7 +332,7 @@ export function PowerView({
       `NEXUS Power Summary (${primaryNode?.node || 'Proxmox'})`,
       `Mode: ${cfg.mode === 'measured' ? 'Measured plug reading' : 'Estimated from CPU load'}`,
       `Current draw: ${liveWatts.toFixed(1)} W · 24h avg: ${avgWatts.toFixed(1)} W`,
-      `Cyprus EAC rate: €${rate.allInPerKwh.toFixed(4)}/kWh (VAT ${cfg.tariffMode === 'eac' ? `${cfg.vatPct}%` : 'included'})`,
+      `Cyprus EAC rate: €${formatRateEur(rate.allInPerKwh)}/kWh (VAT ${cfg.tariffMode === 'eac' ? `${cfg.vatPct}%` : 'included'})`,
       `Daily: ${dailyKwh.toFixed(2)} kWh (€${dailyEur.toFixed(2)})`,
       `Monthly: ${monthlyKwh.toFixed(1)} kWh (€${monthlyEur.toFixed(2)})`,
       `Bi-monthly EAC bill: ${biMonthlyKwh.toFixed(1)} kWh (€${biMonthlyEur.toFixed(2)})`,
@@ -346,7 +425,7 @@ export function PowerView({
             {yearlyKwh.toFixed(0)} kWh / year
           </div>
           <div className="text-xs text-[var(--text-soft)] mt-1.5 tabular-nums">
-            All-in €{rate.allInPerKwh.toFixed(4)} / kWh
+            All-in €{formatRateEur(rate.allInPerKwh)} / kWh
           </div>
         </Card>
 
@@ -524,21 +603,69 @@ export function PowerView({
           />
           {cfg.tariffMode === 'eac' ? (
             <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-2 text-xs text-[var(--text)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={cfg.autoSyncEac}
+                      onChange={(e) => update('autoSyncEac', e.target.checked)}
+                      className="accent-[var(--accent)]"
+                    />
+                    Auto-sync EAC tariff
+                  </label>
+                  {syncMeta && (
+                    <Badge tone={syncMeta.source === 'remote' ? 'green' : 'slate'}>
+                      {syncMeta.source === 'remote' ? 'Synced' : 'Bundled'}
+                      {syncMeta.month ? ` · ${syncMeta.month}` : ''}
+                    </Badge>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="ghost" disabled={syncing} onClick={() => syncEacRate(true)}>
+                    <RefreshCw className={cn('w-3.5 h-3.5', syncing && 'animate-spin')} />
+                    {syncing ? 'Syncing…' : 'Sync now'}
+                  </Button>
+                  <a
+                    href={syncMeta?.sourceUrl || 'https://www.eac.com.cy/EN/RegulatedActivities/Supply/tariffs/Pages/Fuel-price-adjustment.aspx'}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] accent-text hover:underline"
+                  >
+                    EAC <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {FAC_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => setCfg((prev) => ({ ...prev, autoSyncEac: false, fuelAdjEur: p.val }))}
+                    className={cn(
+                      'px-2 py-1 rounded-lg text-[11px] font-mono border cursor-pointer',
+                      Math.abs(cfg.fuelAdjEur - p.val) < 0.0002 ? 'accent-pill' : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)]'
+                    )}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 items-start">
                 <Field label="Energy (€/kWh)">
-                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.0001" min={0} value={cfg.energyEur} onChange={(e) => update('energyEur', Number(e.target.value))} />
+                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.0001" min={0} value={cfg.energyEur} onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, energyEur: Number(e.target.value) }))} />
                 </Field>
                 <Field label="Network (€/kWh)">
-                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.0001" min={0} value={cfg.networkEur} onChange={(e) => update('networkEur', Number(e.target.value))} />
+                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.0001" min={0} value={cfg.networkEur} onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, networkEur: Number(e.target.value) }))} />
                 </Field>
                 <Field label="Fuel adj. (€/kWh)" hint="2026: ~0.024–0.097">
-                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.001" min={-0.1} max={0.5} value={cfg.fuelAdjEur} onChange={(e) => update('fuelAdjEur', Number(e.target.value))} />
+                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.001" min={-0.1} max={0.5} value={cfg.fuelAdjEur} onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, fuelAdjEur: Number(e.target.value) }))} />
                 </Field>
                 <Field label="PSO (€/kWh)">
-                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.0001" min={0} value={cfg.psoEur} onChange={(e) => update('psoEur', Number(e.target.value))} />
+                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.0001" min={0} value={cfg.psoEur} onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, psoEur: Number(e.target.value) }))} />
                 </Field>
                 <Field label="RES levy (€/kWh)" hint="VAT-exempt">
-                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.0001" min={0} value={cfg.resLevyEur} onChange={(e) => update('resLevyEur', Number(e.target.value))} />
+                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.0001" min={0} value={cfg.resLevyEur} onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, resLevyEur: Number(e.target.value) }))} />
                 </Field>
                 <Field label="Grid CO₂ (g/kWh)" hint="CY avg ≈ 505">
                   <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="5" min={0} max={1200} value={cfg.carbonGPerKwh} onChange={(e) => update('carbonGPerKwh', Number(e.target.value))} />
@@ -551,7 +678,7 @@ export function PowerView({
                     <button
                       key={v}
                       type="button"
-                      onClick={() => update('vatPct', v)}
+                      onClick={() => setCfg((prev) => ({ ...prev, autoSyncEac: false, vatPct: v }))}
                       className={cn(
                         'px-2.5 py-1 rounded-lg text-xs font-mono border cursor-pointer',
                         cfg.vatPct === v ? 'accent-pill' : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)]'
@@ -568,7 +695,10 @@ export function PowerView({
               </div>
               <div className="flex items-center justify-between p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
                 <span className="text-[var(--text-muted)]">Effective all-in rate</span>
-                <strong className="font-mono text-sm accent-text tabular-nums">€{rate.allInPerKwh.toFixed(4)} / kWh</strong>
+                <strong className="font-mono text-sm accent-text tabular-nums">€{formatRateEur(rate.allInPerKwh)} / kWh</strong>
+              </div>
+              <div className="text-[11px] text-[var(--text-soft)] leading-relaxed">
+                Sanity check: <strong>14.3 W</strong> continuous idle draw = <strong>10.4 kWh/mo</strong> = <strong>20.9 kWh</strong> per 2-month bill (~<strong>€3.51/mo</strong> without fixed fees at Dec 2026 rates). If your server has extra HDDs or higher wall draw, switch to <strong>Smart plug</strong> above.
               </div>
             </div>
           ) : (

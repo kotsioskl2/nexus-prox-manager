@@ -1,0 +1,18 @@
+{
+  "tariffCode": "01",
+  "country": "CY",
+  "provider": "EAC (ΑΗΚ)",
+  "effectiveMonth": "2026-12",
+  "updatedAt": "2026-12-31",
+  "energyEur": 0.1789,
+  "networkEur": 0.0393,
+  "fuelAdjEur": 0.0963,
+  "psoEur": 0.0005,
+  "resLevyEur": 0.005,
+  "vatPct": 5,
+  "fixedSupplyBiMonthly": 8.0,
+  "fixedMeterBiMonthly": 0.94,
+  "carbonGPerKwh": 505,
+  "sourceLabel": "EAC Cyprus Tariff 01 (Dec 2026 — FAC 9.63 c/kWh, 5% VAT through Mar 31, 2027)",
+  "sourceUrl": "https://www.eac.com.cy/EN/RegulatedActivities/Supply/tariffs/Pages/Fuel-price-adjustment.aspx"
+}

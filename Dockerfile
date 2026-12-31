@@ -15,6 +15,7 @@ ENV NODE_ENV=production HOST=0.0.0.0 PORT=8091 TZ=UTC
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY src ./src
+COPY data ./data
 COPY public ./public
 COPY --from=web-builder /web/dist ./web/dist
 USER node

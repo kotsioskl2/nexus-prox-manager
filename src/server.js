@@ -23,6 +23,9 @@ const webDistDir = path.resolve(__dirname, '../web/dist');
 let appVersion = '0.0.0';
 let updateCheckCache = null;
 let updateCheckInFlight = null;
+let eacRateCache = null;
+let eacRateInFlight = null;
+const eacTariffPath = path.resolve(__dirname, '../data/eac-tariff.json');
 try { appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')).version || appVersion; } catch { /* ignore */ }
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
 const MAX_BODY_BYTES = 16 * 1024;
@@ -459,6 +462,68 @@ const server = http.createServer(async (req, res) => {
         await updateCheckInFlight;
       }
       return sendJson(res, 200, updateCheckCache);
+    }
+
+    if (pathname === '/api/power/eac-rate' && req.method === 'GET') {
+      const validateTariff = (obj) => {
+        if (!obj || typeof obj !== 'object') return null;
+        const numIn = (v, min, max) => (Number.isFinite(Number(v)) && Number(v) >= min && Number(v) <= max ? Number(v) : null);
+        const energyEur = numIn(obj.energyEur, 0, 2);
+        const networkEur = numIn(obj.networkEur, 0, 1);
+        const fuelAdjEur = numIn(obj.fuelAdjEur, -0.2, 1);
+        const psoEur = numIn(obj.psoEur, 0, 0.5);
+        const resLevyEur = numIn(obj.resLevyEur, 0, 0.5);
+        const vatPct = numIn(obj.vatPct, 0, 30);
+        const fixedSupplyBiMonthly = numIn(obj.fixedSupplyBiMonthly, 0, 100);
+        const fixedMeterBiMonthly = numIn(obj.fixedMeterBiMonthly, 0, 50);
+        const carbonGPerKwh = numIn(obj.carbonGPerKwh, 0, 1500);
+        if ([energyEur, networkEur, fuelAdjEur, psoEur, resLevyEur, vatPct, fixedSupplyBiMonthly, fixedMeterBiMonthly, carbonGPerKwh].some(v => v === null)) {
+          return null;
+        }
+        return {
+          tariffCode: String(obj.tariffCode || '01').slice(0, 12),
+          effectiveMonth: String(obj.effectiveMonth || '').slice(0, 16),
+          updatedAt: String(obj.updatedAt || '').slice(0, 20),
+          energyEur,
+          networkEur,
+          fuelAdjEur,
+          psoEur,
+          resLevyEur,
+          vatPct,
+          fixedSupplyBiMonthly,
+          fixedMeterBiMonthly,
+          carbonGPerKwh,
+          sourceLabel: String(obj.sourceLabel || 'EAC Cyprus Tariff 01').slice(0, 160),
+          sourceUrl: 'https://www.eac.com.cy/EN/RegulatedActivities/Supply/tariffs/Pages/Fuel-price-adjustment.aspx',
+        };
+      };
+      const force = url.searchParams.get('refresh') === '1';
+      const now = Date.now();
+      const ttlMs = eacRateCache?.source === 'remote' ? 12 * 60 * 60 * 1000 : 10 * 60 * 1000;
+      if (force || !eacRateCache || now - eacRateCache.checkedAt > ttlMs) {
+        if (!eacRateInFlight) {
+          eacRateInFlight = (async () => {
+            let localData = null;
+            try {
+              localData = validateTariff(JSON.parse(fs.readFileSync(eacTariffPath, 'utf8')));
+            } catch { /* ignore */ }
+            let remoteData = null;
+            try {
+              const resp = await fetch('https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/data/eac-tariff.json', { signal: AbortSignal.timeout(4000) });
+              if (resp.ok) remoteData = validateTariff(await resp.json());
+            } catch { /* offline fallback */ }
+            const chosen = remoteData || localData;
+            eacRateCache = {
+              checkedAt: Date.now(),
+              source: remoteData ? 'remote' : localData ? 'bundled' : 'unavailable',
+              tariff: chosen,
+            };
+            return eacRateCache;
+          })().finally(() => { eacRateInFlight = null; });
+        }
+        await eacRateInFlight;
+      }
+      return sendJson(res, 200, eacRateCache);
     }
 
     if (pathname === '/api/export-state' && req.method === 'GET') {

@@ -1,6 +1,6 @@
 {
   "name": "nexus-server-manager",
-  "version": "2.16.0",
+  "version": "2.16.1",
   "private": true,
   "description": "A lightweight, mobile-first Proxmox VE management dashboard",
   "type": "module",

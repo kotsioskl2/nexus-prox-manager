@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.16.1 — Auto-synced Cyprus EAC Tariff 01 (Dec 2026 FAC 9.63 c/kWh) — 2026-12-31
+- Updated default Cyprus EAC fuel adjustment from mid-year `€0.0600` to verified **December 2026 `€0.0963/kWh`** (`€0.3358/kWh` all-in at 5% VAT).
+- Added `data/eac-tariff.json` (bundled in `Dockerfile`) and cached `GET /api/power/eac-rate` backend endpoint so Power & Cost auto-syncs updated Cyprus EAC rates without fragile scraping.
+- Added **Auto-sync EAC tariff** toggle, **Sync now** button, official EAC page link, 2026 FAC quick-presets (`Dec 9.63c`, `Nov 9.73c`, `Avg 6.00c`, `Low 2.38c`), and automatic migration from `nexus_power_cfg_v1` preserving hardware calibration.
+
 ## 2.16.0 — Power & Cost tab (Cyprus EAC Tariff 01) — 2026-12-31
 - Added the **Power & Cost** view (`web/src/views/PowerView.tsx`), wired into the sidebar, mobile More sheet, and Command Palette (`Ctrl+K`).
 - Pre-configured with editable 2026 **Cyprus EAC (ΑΗΚ) Domestic Tariff 01** defaults (energy `€0.1789`, network `€0.0393`, adjustable monthly fuel adjustment, PSO `€0.0005`, VAT-exempt RES levy `€0.0050`, VAT presets `5%`/`9%`/`19%`, optional bi-monthly fixed charges `€8.94 + VAT`), plus a flat `€/kWh` mode.
