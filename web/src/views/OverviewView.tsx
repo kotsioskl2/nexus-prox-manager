@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -17,16 +17,30 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { cn, formatBytes, formatClock, formatDuration, formatTimeAgo, isRunning, pct } from '../lib/format';
+import {
+  cn,
+  formatBytes,
+  formatClock,
+  formatDuration,
+  formatTimeAgo,
+  isGuest,
+  isRunning,
+  isStorageAvailable,
+  pct,
+  pickPrimaryNode,
+  taskTone,
+} from '../lib/format';
+import { nodeCpuPercent } from '../lib/power';
+import { usePowerEstimate } from '../lib/usePower';
+import { CONNECTION_STYLE, type ConnectionState } from '../components/AppShell';
 import { CpuMemoryChart } from '../components/Charts';
-import { computeEffectiveRateEur, estimateWallWatts, loadPowerConfig } from './PowerView';
 import { Badge, Button, Card, CardHeader, EmptyState, Meter } from '../components/ui';
 import type {
   AutomationResponse,
   OpsTab,
   OverviewResponse,
   ProxmoxResource,
-  RrdSample,
+  RrdResponse,
   StatusResponse,
   ViewId,
 } from '../types';
@@ -39,10 +53,31 @@ const TIMEFRAMES = [
   { id: 'year', label: '1y' },
 ];
 
+/** Reading SMART data can wake sleeping disks, so don't do it often. */
+const HEALTH_REFRESH_MS = 60 * 60 * 1000;
+const NEARLY_FULL_PCT = 85;
+
+const TASK_ICON = { cyan: 'accent-text', green: 'text-emerald-400', amber: 'text-amber-400', red: 'text-rose-400' };
+
+const storagePct = (s: ProxmoxResource) => pct(s.disk ?? s.used, s.maxdisk ?? s.total);
+
+/** The pool guests live on: the usual Proxmox names first, even while offline, so a dead disk isn't hidden. */
+function pickMainPool(pools: ProxmoxResource[]): ProxmoxResource | undefined {
+  const available = pools.filter(isStorageAvailable);
+  return (
+    pools.find((s) => s.storage === 'local-lvm') ||
+    pools.find((s) => s.storage === 'local-zfs') ||
+    available.find((s) => /\b(images|rootdir)\b/.test(String(s.content || ''))) ||
+    available[0] ||
+    pools[0]
+  );
+}
+
 export function OverviewView({
   status,
   overview,
   automation,
+  connection,
   lastUpdated,
   onNavigate,
   onOpenOps,
@@ -51,38 +86,43 @@ export function OverviewView({
   status: StatusResponse | null;
   overview: OverviewResponse | null;
   automation: AutomationResponse | null;
+  connection: ConnectionState;
   lastUpdated: number | null;
   onNavigate: (view: ViewId) => void;
   onOpenOps: (tab: OpsTab) => void;
   onOpenGuest: (guest: ProxmoxResource, tab?: 'summary' | 'perf' | 'console' | 'snapshots') => void;
 }) {
   const nodes = overview?.nodes || [];
-  const primaryNode = nodes[0];
+  const primaryNode = pickPrimaryNode(nodes);
   const details = primaryNode?.details || {};
   const resources = overview?.resources || [];
-  const guests = resources.filter((r) => r.type === 'qemu' || r.type === 'lxc');
+  const guests = resources.filter(isGuest);
   const storages = resources.filter((r) => r.type === 'storage');
   const vms = guests.filter((r) => r.type === 'qemu');
   const cts = guests.filter((r) => r.type === 'lxc');
 
-  const cpuPct =
-    details.cpu !== undefined
-      ? Math.min(100, Math.max(0, Number(details.cpu) * 100))
-      : primaryNode?.cpu !== undefined
-      ? Math.min(100, Math.max(0, Number(primaryNode.cpu) * 100))
-      : 0;
+  const vmsRunning = vms.filter((v) => isRunning(v.status)).length;
+  const ctsRunning = cts.filter((c) => isRunning(c.status)).length;
+  const conn = CONNECTION_STYLE[connection];
+
+  const cpuPct = nodeCpuPercent(primaryNode);
   const memUsed = Number(details.memory?.used ?? primaryNode?.mem ?? 0);
   const memTotal = Number(details.memory?.total ?? primaryNode?.maxmem ?? 0);
   const memPct = pct(memUsed, memTotal);
-  const primaryStorage = storages.find((s) => s.storage === 'local-lvm') || storages[0];
-  const diskUsed = Number(primaryStorage?.disk ?? primaryStorage?.used ?? details.rootfs?.used ?? 0);
-  const diskTotal = Number(primaryStorage?.maxdisk ?? primaryStorage?.total ?? details.rootfs?.total ?? 0);
-  const diskPct = pct(diskUsed, diskTotal);
+  const mainPool = pickMainPool(storages.filter((s) => !s.node || s.node === primaryNode?.node));
+  const mainPoolOffline = Boolean(mainPool && !isStorageAvailable(mainPool));
+  // Without storage permission the host's own root disk is still visible.
+  const diskUsed = Number(mainPool ? mainPool.disk ?? mainPool.used : details.rootfs?.used) || 0;
+  const diskTotal = Number(mainPool ? mainPool.maxdisk ?? mainPool.total : details.rootfs?.total) || 0;
+  const diskPct = mainPoolOffline ? 0 : pct(diskUsed, diskTotal);
+  const nearlyFull = storages
+    .filter((s) => s !== mainPool && isStorageAvailable(s) && storagePct(s) >= NEARLY_FULL_PCT)
+    .sort((a, b) => storagePct(b) - storagePct(a))[0];
   const uptimeSec = Number(details.uptime ?? primaryNode?.uptime ?? 0);
 
   const [rrdNode, setRrdNode] = useState('');
   const [timeframe, setTimeframe] = useState('hour');
-  const [samples, setSamples] = useState<RrdSample[]>([]);
+  const [history, setHistory] = useState<Pick<RrdResponse, 'samples' | 'summary'>>({ samples: [] });
   const [rrdErr, setRrdErr] = useState('');
   const [guideOpen, setGuideOpen] = useState(false);
   const [healthSummary, setHealthSummary] = useState<{
@@ -91,6 +131,7 @@ export function OverviewView({
     disksFailed: number;
     maxTempC: number | null;
     updatesCount: number | null;
+    updatesError: string;
   } | null>(null);
 
   const activeNode = rrdNode && nodes.some((n) => n.node === rrdNode) ? rrdNode : primaryNode?.node || '';
@@ -99,9 +140,9 @@ export function OverviewView({
     if (!activeNode) return;
     let cancelled = false;
     setRrdErr('');
-    api(`/api/nodes/${encodeURIComponent(activeNode)}/rrd?timeframe=${timeframe}`)
+    api<RrdResponse>(`/api/nodes/${encodeURIComponent(activeNode)}/rrd?timeframe=${timeframe}`)
       .then((res) => {
-        if (!cancelled) setSamples(Array.isArray(res.samples) ? res.samples : []);
+        if (!cancelled) setHistory({ samples: Array.isArray(res.samples) ? res.samples : [], summary: res.summary });
       })
       .catch((err) => {
         if (!cancelled) setRrdErr(err.message);
@@ -111,47 +152,36 @@ export function OverviewView({
     };
   }, [activeNode, timeframe, lastUpdated]);
 
+  const nodeName = primaryNode?.node || '';
+  const healthCheckRef = useRef({ node: '', at: 0 });
   useEffect(() => {
-    if (!primaryNode?.node) return;
-    let cancelled = false;
-    const nodeEnc = encodeURIComponent(primaryNode.node);
-    Promise.allSettled([
-      api<any>(`/api/nodes/${nodeEnc}/inventory`),
-      api<any>(`/api/nodes/${nodeEnc}/maintenance`),
-    ]).then(([invR, maintR]) => {
-      if (cancelled) return;
-      const disks = invR.status === 'fulfilled' && Array.isArray(invR.value?.disks) ? invR.value.disks : [];
-      const healths = disks.map((d: any) =>
-        String(d.smart?.health || d.smart?.text || d.smart?.result || d.health || '').toUpperCase()
-      );
-      const disksPassed = healths.filter((h: string) => h === 'PASSED' || h === 'OK').length;
-      const disksFailed = healths.filter((h: string) => /FAIL|BAD|CRITICAL|ERROR/.test(h)).length;
-      const temps = disks
-        .map((d: any) => Number(d.smart?.temperature ?? d.temperature))
-        .filter((t: number) => Number.isFinite(t) && t > 0 && t < 130);
-      const updatesCount =
-        maintR.status === 'fulfilled' && Array.isArray(maintR.value?.updates) ? maintR.value.updates.length : null;
+    // `lastUpdated` only moves on a good refresh, so a hidden or paused page leaves the disks alone.
+    const last = healthCheckRef.current;
+    if (!nodeName || (last.node === nodeName && Date.now() - last.at < HEALTH_REFRESH_MS)) return;
+    const check = { node: nodeName, at: Date.now() };
+    healthCheckRef.current = check;
+    const base = `/api/nodes/${encodeURIComponent(nodeName)}`;
+    Promise.allSettled([api<any>(`${base}/inventory`), api<any>(`${base}/maintenance`)]).then(([invR, maintR]) => {
+      if (healthCheckRef.current !== check) return;
+      // Nothing answered: try again after the next good refresh instead of in an hour.
+      if (invR.status === 'rejected' && maintR.status === 'rejected') check.at = 0;
+      const disks: any[] = invR.status === 'fulfilled' && Array.isArray(invR.value?.disks) ? invR.value.disks : [];
+      const healths = disks.map((d) => String(d.smart?.health || d.health || '').toUpperCase());
+      const temps = disks.map((d) => Number(d.smart?.temperature)).filter((t) => t > 0);
+      const updatesError =
+        maintR.status === 'rejected' ? String(maintR.reason?.message || 'Request failed.') : maintR.value?.errors?.updates || '';
       setHealthSummary({
         disksTotal: disks.length,
-        disksPassed,
-        disksFailed,
+        disksPassed: healths.filter((h) => h === 'PASSED' || h === 'OK').length,
+        disksFailed: healths.filter((h) => /FAIL|BAD|CRITICAL|ERROR/.test(h)).length,
         maxTempC: temps.length ? Math.max(...temps) : null,
-        updatesCount,
+        updatesCount: maintR.status === 'fulfilled' && !updatesError ? (maintR.value?.updates || []).length : null,
+        updatesError,
       });
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [primaryNode?.node]);
+  }, [nodeName, lastUpdated]);
 
-  const powerEstimate = useMemo(() => {
-    const cfg = loadPowerConfig();
-    const rate = computeEffectiveRateEur(cfg);
-    const watts = estimateWallWatts(cpuPct, cfg);
-    const hours = Math.max(0, Math.min(24, Number(cfg.hoursPerDay) || 24));
-    const monthEur = ((watts * hours * 30.4375) / 1000) * rate.allInPerKwh + rate.fixedPerMonthEur;
-    return { watts, monthEur, measured: cfg.mode === 'measured' };
-  }, [cpuPct]);
+  const power = usePowerEstimate(primaryNode);
 
   const loadAvgStr = Array.isArray(details.loadavg) && details.loadavg.length
     ? details.loadavg.slice(0, 3).map((v: any) => Number(v).toFixed(2)).join(' · ')
@@ -161,24 +191,25 @@ export function OverviewView({
   const guestsOk = guests.length > 0;
   const dockerOk = Boolean(status?.dockerConfigured);
   const backupOk = (automation?.policies?.length || 0) > 0;
-  const readyCount = [pveOk, guestsOk, dockerOk, backupOk].filter(Boolean).length;
+  const pveLive = pveOk && connection !== 'lost';
+  const readyCount = [pveLive, guestsOk, dockerOk, backupOk].filter(Boolean).length;
 
   useEffect(() => {
     if (!pveOk || !guestsOk) setGuideOpen(true);
   }, [pveOk, guestsOk]);
 
-  const avg = (key: 'cpuPercent' | 'memoryPercent') => {
-    const vals = samples
-      .map((s) => (s[key] != null && Number.isFinite(Number(s[key])) ? Number(s[key]) : null))
-      .filter((v): v is number => v !== null);
-    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  const { samples, summary } = history;
+  const values = (key: 'cpuPercent' | 'memoryPercent') =>
+    samples.filter((p) => p[key] != null && Number.isFinite(Number(p[key]))).map((p) => Number(p[key]));
+  const mean = (list: number[]) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : null);
+  const cpuValues = values('cpuPercent');
+  // The server's summary covers every Proxmox sample; the chart samples are thinned out.
+  const stats = {
+    avgCpu: summary?.cpuAvgPercent ?? mean(cpuValues),
+    peakCpu: summary?.cpuPeakPercent ?? (cpuValues.length ? Math.max(...cpuValues) : null),
+    avgRam: summary?.memoryAvgPercent ?? mean(values('memoryPercent')),
   };
-  const peakCpu = (() => {
-    const vals = samples
-      .map((s) => (s.cpuPercent != null && Number.isFinite(Number(s.cpuPercent)) ? Number(s.cpuPercent) : null))
-      .filter((v): v is number => v !== null);
-    return vals.length ? Math.max(...vals) : null;
-  })();
+  const showPct = (v: number | null) => (v === null ? '—' : `${v.toFixed(1)}%`);
 
   return (
     <div className="space-y-6 animate-in">
@@ -186,9 +217,11 @@ export function OverviewView({
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-1">
         <div>
           <div className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)] mb-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400/90" />
+            <span className={cn('w-2 h-2 rounded-full', conn.dot)} />
             <span>
-              {status?.demo ? 'Preview mode' : `Proxmox VE${overview?.version?.version ? ` ${overview.version.version}` : ''} · Online`}
+              {status?.demo && connection === 'online'
+                ? 'Preview mode'
+                : `Proxmox VE${overview?.version?.version ? ` ${overview.version.version}` : ''} · ${conn.label}`}
             </span>
             {primaryNode?.node && (
               <>
@@ -203,12 +236,14 @@ export function OverviewView({
           <p className="text-sm text-[var(--text-muted)] mt-1">
             {status?.demo
               ? 'Sample homelab metrics shown — connect your API token for live control.'
-              : `${vms.filter((v) => isRunning(v.status)).length} of ${vms.length} VMs · ${cts.filter((c) => isRunning(c.status)).length} of ${cts.length} containers running`}
+              : overview
+              ? `${vmsRunning} of ${vms.length} VMs · ${ctsRunning} of ${cts.length} containers running`
+              : 'Waiting for the first numbers from Proxmox.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono text-[11px] text-[var(--text-soft)] mr-1">
-            {lastUpdated ? `Updated ${formatClock(lastUpdated)}` : 'Loading…'}
+            {lastUpdated ? `Updated ${formatClock(lastUpdated)}` : connection === 'connecting' ? 'Loading…' : ''}
           </span>
           <Button variant="secondary" size="sm" onClick={() => onOpenOps('backups')}>
             <ShieldCheck className="w-3.5 h-3.5" /> Backups
@@ -278,14 +313,19 @@ export function OverviewView({
           </div>
           <div className="flex items-baseline gap-2 mb-3">
             <span className="text-3xl font-semibold tracking-tight tabular-nums text-[var(--text)]">
-              {diskTotal ? `${Math.round(diskPct)}%` : '—'}
+              {mainPoolOffline ? 'Offline' : diskTotal ? `${Math.round(diskPct)}%` : '—'}
             </span>
-            <span className="text-xs text-[var(--text-muted)]">{primaryStorage?.storage || 'Primary'}</span>
+            <span className="text-xs text-[var(--text-muted)] truncate">{mainPool?.storage || (diskTotal ? 'Root disk' : '')}</span>
           </div>
           <Meter value={diskPct} tone="amber" />
           <div className="text-xs text-[var(--text-soft)] mt-2.5 truncate tabular-nums">
-            {diskTotal ? `${formatBytes(diskUsed)} / ${formatBytes(diskTotal)}` : 'No storage data'}
+            {mainPoolOffline ? "Proxmox can't reach it" : diskTotal ? `${formatBytes(diskUsed)} / ${formatBytes(diskTotal)}` : 'No storage data'}
           </div>
+          {nearlyFull && (
+            <div className="text-xs text-[var(--badge-amber)] mt-1 truncate">
+              {nearlyFull.storage} is {Math.round(storagePct(nearlyFull))}% full
+            </div>
+          )}
         </Card>
 
         <Card className="p-5 hover:border-[var(--accent-border)] transition-colors">
@@ -298,9 +338,9 @@ export function OverviewView({
               {uptimeSec ? formatDuration(uptimeSec) : '—'}
             </span>
           </div>
-          <div className="flex items-center gap-1.5 text-xs text-emerald-400 mt-4">
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
-            {vms.filter((v) => isRunning(v.status)).length} VMs · {cts.filter((c) => isRunning(c.status)).length} LXCs running
+          <div className={cn('flex items-center gap-1.5 text-xs mt-4', connection === 'online' ? 'text-emerald-400' : 'text-[var(--text-soft)]')}>
+            <span className={cn('w-2 h-2 rounded-full', conn.dot)} />
+            {overview ? `${vmsRunning} VMs · ${ctsRunning} LXCs running` : 'No data yet'}
           </div>
         </Card>
       </div>
@@ -310,15 +350,18 @@ export function OverviewView({
         <button
           type="button"
           onClick={() => onNavigate('power')}
+          title={power.measured ? undefined : 'The monthly cost uses your average load, not this moment.'}
           className="nexus-card p-3.5 text-left flex items-center gap-3 hover:border-[var(--accent-border)] transition-colors cursor-pointer"
         >
           <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center accent-text shrink-0">
             <Zap className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <div className="text-[11px] text-[var(--text-soft)]">Est. power</div>
-            <div className="text-sm font-semibold text-[var(--text)] tabular-nums truncate">
-              {powerEstimate.watts.toFixed(1)} W · €{powerEstimate.monthEur.toFixed(2)}/mo
+            <div className="text-[11px] text-[var(--text-soft)]">{power.measured ? 'Power (smart plug)' : 'Est. power'}</div>
+            <div className="text-sm font-semibold text-[var(--text)] tabular-nums">
+              {primaryNode || power.measured
+                ? `${power.watts.toFixed(1)} W${power.measured || connection !== 'online' ? '' : ' now'} · €${power.monthlyEur.toFixed(2)}/mo`
+                : '—'}
             </div>
           </div>
         </button>
@@ -360,6 +403,7 @@ export function OverviewView({
         <button
           type="button"
           onClick={() => onOpenOps('system')}
+          title={healthSummary?.updatesError || undefined}
           className="nexus-card p-3.5 text-left flex items-center gap-3 hover:border-[var(--accent-border)] transition-colors cursor-pointer"
         >
           <div className="w-9 h-9 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] flex items-center justify-center text-amber-400 shrink-0">
@@ -368,8 +412,10 @@ export function OverviewView({
           <div className="min-w-0">
             <div className="text-[11px] text-[var(--text-soft)]">Host updates</div>
             <div className="text-sm font-semibold text-[var(--text)] tabular-nums truncate">
-              {healthSummary?.updatesCount === null || healthSummary === null
+              {!healthSummary
                 ? 'View status'
+                : healthSummary.updatesCount === null
+                ? "Can't check"
                 : healthSummary.updatesCount === 0
                 ? 'Up to date'
                 : `${healthSummary.updatesCount} pending`}
@@ -436,9 +482,9 @@ export function OverviewView({
             <span className="inline-flex items-center gap-1.5"><i className="w-2.5 h-2.5 rounded-full" style={{ background: 'var(--accent-2)' }} /> Memory</span>
           </div>
           <div className="flex items-center gap-4 font-mono tabular-nums">
-            <span>Avg CPU <strong className="text-[var(--text)]">{avg('cpuPercent') === null ? '—' : `${avg('cpuPercent')!.toFixed(1)}%`}</strong></span>
-            <span>Peak <strong className="text-[var(--text)]">{peakCpu === null ? '—' : `${peakCpu.toFixed(1)}%`}</strong></span>
-            <span>Avg RAM <strong className="text-[var(--text)]">{avg('memoryPercent') === null ? '—' : `${avg('memoryPercent')!.toFixed(1)}%`}</strong></span>
+            <span>Avg CPU <strong className="text-[var(--text)]">{showPct(stats.avgCpu)}</strong></span>
+            <span>Peak <strong className="text-[var(--text)]">{showPct(stats.peakCpu)}</strong></span>
+            <span>Avg RAM <strong className="text-[var(--text)]">{showPct(stats.avgRam)}</strong></span>
           </div>
         </div>
       </Card>
@@ -503,8 +549,12 @@ export function OverviewView({
           ) : (
             <EmptyState
               icon={<Server className="w-6 h-6" />}
-              title="No guests discovered yet"
-              description="Grant VM.Audit permission to your Proxmox API token or check Settings."
+              title={overview ? 'No guests discovered yet' : 'Nothing loaded yet'}
+              description={
+                overview
+                  ? 'Grant VM.Audit permission to your Proxmox API token or check Settings.'
+                  : 'Your VMs and containers show up here once Proxmox answers.'
+              }
             />
           )}
         </Card>
@@ -523,25 +573,26 @@ export function OverviewView({
             {storages.length ? (
               <div className="space-y-3">
                 {storages.slice(0, 4).map((s) => {
-                  const sUsed = s.disk ?? s.used;
-                  const sTotal = s.maxdisk ?? s.total;
-                  const p = pct(sUsed, sTotal);
+                  const online = isStorageAvailable(s);
+                  const p = storagePct(s);
                   return (
                     <div key={s.id || `${s.node}:${s.storage}`}>
                       <div className="flex items-center justify-between text-xs mb-1">
                         <span className="font-medium text-[var(--text)] truncate">{s.storage}</span>
-                        <span className="font-mono text-[var(--text-muted)] tabular-nums">{Math.round(p)}%</span>
+                        <span className="font-mono text-[var(--text-muted)] tabular-nums">{online ? `${Math.round(p)}%` : 'Offline'}</span>
                       </div>
-                      <Meter value={p} tone="amber" />
-                      <div className="text-[11px] text-[var(--text-soft)] mt-1 tabular-nums">
-                        {formatBytes(sUsed)} of {formatBytes(sTotal)}
-                      </div>
+                      <Meter value={online ? p : 0} tone="amber" />
+                      {online && (
+                        <div className="text-[11px] text-[var(--text-soft)] mt-1 tabular-nums">
+                          {formatBytes(s.disk ?? s.used)} of {formatBytes(s.maxdisk ?? s.total)}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
             ) : (
-              <div className="text-xs text-[var(--text-muted)]">No storage pools reported.</div>
+              <div className="text-xs text-[var(--text-muted)]">{overview ? 'No storage pools reported.' : 'Nothing loaded yet.'}</div>
             )}
           </Card>
 
@@ -557,30 +608,24 @@ export function OverviewView({
             />
             {overview?.tasks?.length ? (
               <div className="space-y-2.5">
-                {overview.tasks.slice(0, 4).map((t) => {
-                  const statusStr = String(t.status || '');
-                  const iconCls = !statusStr
-                    ? 'accent-text'
-                    : statusStr === 'OK'
-                    ? 'text-emerald-400'
-                    : /^ERROR:/i.test(statusStr)
-                    ? 'text-rose-400'
-                    : 'text-amber-400';
-                  return (
-                    <div key={t.upid || `${t.node}-${t.type}-${t.starttime}`} className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Activity className={cn('w-3.5 h-3.5 shrink-0', iconCls)} />
-                        <span className="font-medium text-[var(--text)] truncate">
-                          {t.type} {t.id ? `· ${t.id}` : ''}
-                        </span>
-                      </div>
-                      <span className="text-[var(--text-soft)] shrink-0">{formatTimeAgo(t.starttime)}</span>
+                {overview.tasks.slice(0, 4).map((t) => (
+                  <div
+                    key={t.upid || `${t.node}-${t.type}-${t.starttime}`}
+                    title={t.status || 'Running'}
+                    className="flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Activity className={cn('w-3.5 h-3.5 shrink-0', TASK_ICON[taskTone(t.status)])} />
+                      <span className="font-medium text-[var(--text)] truncate">
+                        {t.type} {t.id ? `· ${t.id}` : ''}
+                      </span>
                     </div>
-                  );
-                })}
+                    <span className="text-[var(--text-soft)] shrink-0">{formatTimeAgo(t.starttime)}</span>
+                  </div>
+                ))}
               </div>
             ) : (
-              <div className="text-xs text-[var(--text-muted)]">No recent tasks.</div>
+              <div className="text-xs text-[var(--text-muted)]">{overview ? 'No recent tasks.' : 'Nothing loaded yet.'}</div>
             )}
           </Card>
         </div>
@@ -608,8 +653,8 @@ export function OverviewView({
         {guideOpen && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4 pt-4 border-t border-[var(--border)]">
             {[
-              { ok: pveOk, label: 'Proxmox connected', hint: pveOk ? (status?.demo ? 'Demo active' : status?.host) : 'Check Settings', click: () => onNavigate('settings') },
-              { ok: guestsOk, label: 'Guests discovered', hint: guestsOk ? `${guests.length} VM/LXC visible` : 'Check token ACLs', click: () => onNavigate('compute') },
+              { ok: pveLive, label: 'Proxmox connected', hint: connection === 'lost' ? 'Not responding' : pveOk ? (status?.demo ? 'Demo active' : status?.host) : 'Check Settings', click: () => onNavigate('settings') },
+              { ok: guestsOk, label: 'Guests discovered', hint: guestsOk ? `${guests.length} VM/LXC visible` : overview ? 'Check token ACLs' : 'Nothing loaded yet', click: () => onNavigate('compute') },
               { ok: dockerOk, label: 'Docker monitoring', hint: dockerOk ? 'Socket connected' : 'Optional — disabled', click: () => onNavigate('docker') },
               { ok: backupOk, label: 'Auto backup schedule', hint: backupOk ? `${automation?.policies.length} active` : 'Pick nightly preset', click: () => onOpenOps('automation') },
             ].map((step) => (

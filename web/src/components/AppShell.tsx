@@ -15,12 +15,14 @@ import {
   Search,
   Settings,
   SlidersHorizontal,
+  Unplug,
   X,
   Zap,
 } from 'lucide-react';
 import { cn } from '../lib/format';
 import { ACCENTS, SURFACES, type AccentId, type DensityMode, type SurfaceTheme } from '../lib/theme';
 import { BrandMark } from './LoginView';
+import { Button } from './ui';
 import type { StatusResponse, ViewId } from '../types';
 
 export interface ShellAlert {
@@ -29,6 +31,16 @@ export interface ShellAlert {
   detail?: string;
   severity?: 'warning' | 'critical' | 'info';
 }
+
+/** `lost` = the last refresh failed, so anything on screen is old. */
+export type ConnectionState = 'online' | 'connecting' | 'offline' | 'lost';
+
+export const CONNECTION_STYLE: Record<ConnectionState, { label: string; dot: string; ring: string }> = {
+  online: { label: 'Online', dot: 'bg-emerald-400', ring: 'shadow-[0_0_0_4px_rgba(52,211,153,0.16)]' },
+  connecting: { label: 'Connecting…', dot: 'bg-amber-400', ring: 'shadow-[0_0_0_4px_rgba(251,191,36,0.16)]' },
+  offline: { label: 'Offline', dot: 'bg-rose-400', ring: 'shadow-[0_0_0_4px_rgba(251,113,133,0.16)]' },
+  lost: { label: 'Not responding', dot: 'bg-rose-400', ring: 'shadow-[0_0_0_4px_rgba(251,113,133,0.16)]' },
+};
 
 const NAV_ITEMS: { id: ViewId; label: string; short: string; icon: React.ComponentType<{ className?: string }>; section: 'main' | 'more' }[] = [
   { id: 'overview', label: 'Overview', short: 'Home', icon: LayoutDashboard, section: 'main' },
@@ -60,8 +72,8 @@ export function AppShell({
   status,
   version,
   nodeName,
-  nodeOnline,
-  connecting = false,
+  connection,
+  connectionProblem,
   guestCount,
   dockerCount,
   refreshing,
@@ -73,7 +85,7 @@ export function AppShell({
   surface,
   accent,
   density,
-  cpuPct = 0,
+  cpuPct = null,
   memPct = 0,
   alerts = [],
   updateAvailable = false,
@@ -89,9 +101,9 @@ export function AppShell({
   status: StatusResponse | null;
   version: string;
   nodeName: string;
-  nodeOnline: boolean;
-  connecting?: boolean;
-  guestCount: number;
+  connection: ConnectionState;
+  connectionProblem?: { title: string; detail: string } | null;
+  guestCount: number | null;
   dockerCount: number | null;
   refreshing: boolean;
   refreshIntervalMs: number;
@@ -102,7 +114,7 @@ export function AppShell({
   surface: SurfaceTheme;
   accent: AccentId;
   density: DensityMode;
-  cpuPct?: number;
+  cpuPct?: number | null;
   memPct?: number;
   alerts?: ShellAlert[];
   updateAvailable?: boolean;
@@ -118,6 +130,7 @@ export function AppShell({
   const [alertsOpen, setAlertsOpen] = useState(false);
 
   const badgeCount = alerts.length + (updateAvailable ? 1 : 0);
+  const conn = CONNECTION_STYLE[connection];
 
   useEffect(() => {
     if (!moreOpen && !paletteMenuOpen && !alertsOpen) return;
@@ -233,23 +246,21 @@ export function AppShell({
         <div className="p-3 border-t border-[var(--border)] space-y-2">
           <div className="px-3 py-2.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] space-y-2.5">
             <div className="flex items-center gap-2.5">
-              <span
-                className={cn(
-                  'w-2 h-2 rounded-full shrink-0',
-                  nodeOnline
-                    ? 'bg-emerald-400 shadow-[0_0_0_4px_rgba(52,211,153,0.16)]'
-                    : 'bg-amber-400 shadow-[0_0_0_4px_rgba(251,191,36,0.16)]'
-                )}
-              />
+              <span className={cn('w-2 h-2 rounded-full shrink-0', conn.dot, conn.ring)} />
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-[var(--text)] truncate">{nodeName || 'Proxmox'}</div>
                 <div className="text-[11px] text-[var(--text-soft)] truncate">
-                  {status?.demo ? 'Demo mode' : nodeOnline ? 'Live & online' : connecting ? 'Connecting…' : 'Offline'}
+                  {connection !== 'online' ? conn.label : status?.demo ? 'Demo mode' : 'Live & online'}
                 </div>
               </div>
             </div>
-            {nodeOnline && (
-              <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[var(--border)] font-mono text-[10px] text-[var(--text-soft)] tabular-nums">
+            {cpuPct !== null && (
+              <div
+                className={cn(
+                  'grid grid-cols-2 gap-2 pt-1.5 border-t border-[var(--border)] font-mono text-[10px] text-[var(--text-soft)] tabular-nums',
+                  connection === 'lost' && 'opacity-50'
+                )}
+              >
                 <div>
                   <div className="flex justify-between mb-1"><span>CPU</span><span>{Math.round(cpuPct)}%</span></div>
                   <div className="h-1 rounded-full bg-slate-500/20 overflow-hidden">
@@ -297,25 +308,8 @@ export function AppShell({
               <Search className="w-4 h-4" />
             </button>
             <span className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--panel)] text-xs text-[var(--text-muted)]">
-              <span
-                className={cn(
-                  'w-2 h-2 rounded-full',
-                  status?.demo
-                    ? 'bg-amber-400'
-                    : nodeOnline
-                    ? 'bg-emerald-400'
-                    : connecting
-                    ? 'bg-amber-400'
-                    : 'bg-rose-400'
-                )}
-              />
-              {status?.demo
-                ? 'Preview mode'
-                : nodeOnline
-                ? `Live · ${status?.host || 'Proxmox'}`
-                : connecting
-                ? 'Connecting…'
-                : 'Offline'}
+              <span className={cn('w-2 h-2 rounded-full', connection === 'online' && status?.demo ? 'bg-amber-400' : conn.dot)} />
+              {connection !== 'online' ? conn.label : status?.demo ? 'Preview mode' : `Live · ${status?.host || 'Proxmox'}`}
             </span>
             <div className="relative">
               <button
@@ -534,6 +528,23 @@ export function AppShell({
         </header>
 
         <main className="flex-1 w-full max-w-[1480px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-28 lg:pb-12">
+          {connectionProblem && (
+            <div
+              role="alert"
+              className="p-4 mb-6 rounded-2xl border border-rose-400/30 bg-rose-500/[0.07] flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <Unplug className="w-5 h-5 text-[var(--badge-red)] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[var(--text)]">{connectionProblem.title}</div>
+                  <div className="text-xs text-[var(--text-muted)] break-words mt-0.5">{connectionProblem.detail}</div>
+                </div>
+              </div>
+              <Button size="sm" disabled={refreshing} onClick={onRefresh}>
+                <RefreshCw className={cn('w-3.5 h-3.5', refreshing && 'animate-spin')} /> Retry
+              </Button>
+            </div>
+          )}
           {children}
         </main>
       </div>
