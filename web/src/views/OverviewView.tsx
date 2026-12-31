@@ -207,8 +207,8 @@ export function OverviewView({
 
   const power = usePowerEstimate(primaryNode);
 
-  const loadAvgStr = Array.isArray(details.loadavg) && details.loadavg.length
-    ? details.loadavg.slice(0, 3).map((v: any) => Number(v).toFixed(2)).join(' · ')
+  const loadAvg = Array.isArray(details.loadavg) && details.loadavg.length
+    ? details.loadavg.slice(0, 3).map((v: any) => Number(v).toFixed(2)).join(' ')
     : '—';
 
   const pveOk = Boolean(overview?.connected && (status?.demo || status?.pveConfigured));
@@ -394,10 +394,16 @@ export function OverviewView({
               {power.measured ? 'Power (smart plug)' : 'Est. power'}
               {power.oldRates && ` · ${power.oldRates} rates`}
             </div>
-            <div className="text-sm font-semibold text-[var(--text)] tabular-nums">
-              {cpuKnown || power.measured
-                ? `${power.watts.toFixed(1)} W${power.measured || connection !== 'online' ? '' : ' now'}${power.monthlyEur === null ? '' : ` · €${power.monthlyEur.toFixed(2)}/mo`}`
-                : '—'}
+            {/* Two parts, so a narrow phone breaks the line between them and not inside one. */}
+            <div className="flex flex-wrap gap-x-2 text-sm font-semibold text-[var(--text)] tabular-nums">
+              {cpuKnown || power.measured ? (
+                <>
+                  <span>{power.watts.toFixed(1)} W{power.measured || connection !== 'online' ? '' : ' now'}</span>
+                  {power.monthlyEur !== null && <span>€{power.monthlyEur.toFixed(2)}/mo</span>}
+                </>
+              ) : (
+                '—'
+              )}
             </div>
           </div>
         </button>
@@ -408,9 +414,7 @@ export function OverviewView({
           </div>
           <div className="min-w-0">
             <div className="text-[11px] text-[var(--text-soft)]">Host load (1·5·15m)</div>
-            <div className="text-sm font-mono font-medium text-[var(--text)] tabular-nums">
-              {loadAvgStr}
-            </div>
+            <div className="text-sm font-semibold text-[var(--text)] tabular-nums">{loadAvg}</div>
           </div>
         </div>
 

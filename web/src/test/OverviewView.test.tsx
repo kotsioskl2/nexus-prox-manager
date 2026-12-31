@@ -79,7 +79,8 @@ describe('OverviewView', () => {
     fakeNexus();
     render(view());
     const monthly = estimateCost(estimateWallWatts(6, DEFAULT_POWER_CONFIG), DEFAULT_POWER_CONFIG).monthlyEur;
-    expect(await screen.findByText(`31.2 W now · €${monthly.toFixed(2)}/mo`)).toBeInTheDocument();
+    expect(await screen.findByText(`€${monthly.toFixed(2)}/mo`)).toBeInTheDocument();
+    expect(screen.getByText('31.2 W now')).toBeInTheDocument();
   });
 
   it('gives no monthly cost while the average load is unknown', async () => {
