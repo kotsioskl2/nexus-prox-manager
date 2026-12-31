@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import https from 'node:https';
 import { config } from '../src/config.js';
+import { connectionError } from '../src/net.js';
 import { getPbsInventory, getPbsTaskDetail, normalizePbsInventory, normalizePbsTaskDetail } from '../src/pbs.js';
 
 const now = Math.floor(Date.now() / 1000);
@@ -109,6 +110,19 @@ test('PBS task detail only returns bounded, allow-listed log content and status'
 test('PBS task log lookup rejects malformed identifiers before making a request', async () => {
   await assert.rejects(() => getPbsTaskDetail('../../etc/passwd'), /Invalid PBS task identifier/);
   await assert.rejects(() => getPbsTaskDetail('UPID:pbs:bad value:'), /Invalid PBS task identifier/);
+});
+
+test('PBS task logs open for jobs whose name PBS escapes', async () => {
+  // "main:vm-100" as PBS writes it. Without a configured PBS the request itself still fails.
+  const task = await getPbsTaskDetail('UPID:pbs:000002A9:00000B37:00000000:695575A0:verificationjob:main\\x3avm\\x2d100:root@pam:');
+  assert.ok(task.errors.status);
+});
+
+test('a failed connection always comes with a reason', () => {
+  // What Node gives when a host name has an IPv4 and an IPv6 address and both refuse.
+  const refused = Object.assign(new AggregateError([new Error('::1'), new Error('127.0.0.1')]), { code: 'ECONNREFUSED' });
+  assert.equal(refused.message, '');
+  assert.equal(connectionError(refused, 'Proxmox').message, 'Could not connect to Proxmox (ECONNREFUSED).');
 });
 
 test('an unreachable PBS is reported as an error, not as an empty inventory', async () => {

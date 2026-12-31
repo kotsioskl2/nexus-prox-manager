@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import https from 'node:https';
 import { config } from './config.js';
+import { connectionError } from './net.js';
 
 const MAX_DATASTORES = 25;
 const MAX_SNAPSHOTS_PER_STORE = 250;
@@ -24,6 +25,7 @@ function pbsRequest(path, { includeEnvelope = false } = {}) {
     const request = https.request(target, options, response => {
       let raw = '';
       response.setEncoding('utf8');
+      response.on('error', error => reject(connectionError(error, 'Proxmox Backup Server')));
       response.on('data', chunk => {
         raw += chunk;
         if (Buffer.byteLength(raw) > 5 * 1024 * 1024) request.destroy(new Error('PBS API response exceeded the 5 MB safety limit.'));
@@ -43,7 +45,7 @@ function pbsRequest(path, { includeEnvelope = false } = {}) {
       });
     });
     request.on('timeout', () => request.destroy(new Error('Timed out connecting to Proxmox Backup Server.')));
-    request.on('error', reject);
+    request.on('error', error => reject(connectionError(error, 'Proxmox Backup Server')));
     request.end();
   });
 }
@@ -278,7 +280,8 @@ export function normalizePbsTaskDetail(upid, statusResponse, logResponse, errors
 
 export async function getPbsTaskDetail(upid) {
   const value = String(upid || '');
-  if (!/^UPID:[A-Za-z0-9._:@!+~-]+:$/.test(value) || value.includes('..')) {
+  // PBS writes a ":" inside a job's name as "\x3a".
+  if (!/^UPID:[A-Za-z0-9._:@!+~\\-]+:$/.test(value) || value.includes('..')) {
     throw new Error('Invalid PBS task identifier.');
   }
   const encoded = encodeURIComponent(value);

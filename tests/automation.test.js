@@ -92,6 +92,38 @@ test('a scheduled backup that fails after it started is reported once and rememb
   for (const { id } of [bad, warned, slow]) automation.deleteBackupPolicy(id);
 });
 
+test('a failed backup is reported once even when the data folder cannot be written', async t => {
+  const now = new Date(2026, 11, 30, 5, 0, 10);
+  const policy = automation.createBackupPolicy({ node: 'pve', vmid: 205, storage: 'nas', time: '05:00', days: [3] });
+  await automation.runDueBackupPolicies({ now, runBackup: async () => ({ task: 'UPID:pve:205:', accepted: true }) });
+  const events = [];
+  const disk = t.mock.method(fs, 'writeFileSync', () => { throw new Error('ENOSPC: no space left on device'); });
+  for (let tick = 1; tick <= 3; tick++) {
+    await automation.checkStartedBackups({ now: new Date(now.getTime() + tick * 30_000), getTaskStatus: async () => ({ exitstatus: 'job errors' }), notify: async event => events.push(event) });
+  }
+  disk.mock.restore();
+  assert.equal(events.length, 1);
+  automation.deleteBackupPolicy(policy.id);
+});
+
+test('a check that hangs does not stop the later ones for good', async t => {
+  t.mock.method(console, 'warn', () => {});
+  let now = 0, runs = 0, finish;
+  const check = automation.oneAtATime(() => { runs++; return new Promise(resolve => { finish = resolve; }); }, 600_000, () => now);
+  check();
+  now = 599_999; await check();
+  assert.equal(runs, 1, 'still busy');
+  const stuck = finish;
+  now = 600_000; check();
+  assert.equal(runs, 2, 'given up on');
+  stuck(); await null;
+  now = 600_001; await check();
+  assert.equal(runs, 2, 'the late end of the first check does not free the second');
+  finish(); await new Promise(setImmediate);
+  now = 600_002; check();
+  assert.equal(runs, 3);
+});
+
 test('a schedule paused or deleted while its backup starts stays that way', async () => {
   const now = new Date(2026, 11, 30, 5, 0, 10); // Wednesday
   const create = vmid => automation.createBackupPolicy({ node: 'pve', vmid, storage: 'nas', time: '05:00', days: [3] });
@@ -243,6 +275,22 @@ test('a missing reading neither raises nor resolves an alert', async () => {
   assert.equal((await automation.evaluateThresholdAlerts(above)).length, 0, 'an alert that never ended is not raised twice');
 });
 
+
+test('an alert that is still going on is never crowded out by newer ones', async () => {
+  const file = path.join(temp, 'alerts.json');
+  const saved = fs.readFileSync(file, 'utf8');
+  const alert = (id, minute, resolvedAt) => ({ id, node: 'crowd', metric: 'cpu', value: 95, threshold: 90, at: new Date(1798600000000 + minute * 60_000).toISOString(), acknowledgedAt: null, resolvedAt });
+  fs.writeFileSync(file, JSON.stringify([alert('still-hot', 0, null), alert('long-gone', 1, 'x'), ...Array.from({ length: 499 }, (_, i) => alert(`old-${i}`, i + 2, 'x'))]));
+  assert.ok(automation.listAlerts(100).some(item => item.id === 'still-hot'));
+  assert.equal(automation.listAlerts(100).some(item => item.id === 'long-gone'), false);
+
+  await automation.evaluateThresholdAlerts({ node: `crowd-${process.pid}`, cpu: 95, memoryPercent: 10 });
+  const kept = JSON.parse(fs.readFileSync(file, 'utf8')).map(item => item.id);
+  assert.ok(kept.includes('still-hot'));
+  assert.equal(kept.includes('long-gone'), false);
+  assert.equal(kept.length, 501);
+  fs.writeFileSync(file, saved);
+});
 
 test('storage threshold alerts are isolated per pool and resolve automatically', async () => {
   const node = `storage-${process.pid}`;

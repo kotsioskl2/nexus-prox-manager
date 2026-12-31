@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import https from 'node:https';
 import { URLSearchParams } from 'node:url';
 import { config } from './config.js';
-import { averageBuckets, mean } from './samples.js';
+import { connectionError } from './net.js';
+import { averageBuckets } from './samples.js';
 
 const MAX_PVE_RESPONSE_BYTES = 10 * 1024 * 1024;
 const finiteOrNull = (v) => (v === null || v === undefined || v === '') ? null : (Number.isFinite(Number(v)) ? Number(v) : null);
@@ -46,6 +47,7 @@ function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders =
       let rawBytes = 0;
       let exceeded = false;
       response.setEncoding('utf8');
+      response.on('error', error => reject(connectionError(error, 'Proxmox'))); // without this, a cut-off answer never settles
       response.on('data', chunk => {
         if (exceeded) return;
         rawBytes += Buffer.byteLength(chunk);
@@ -70,7 +72,7 @@ function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders =
       });
     });
     request.on('timeout', () => request.destroy(new Error('Timed out connecting to Proxmox.')));
-    request.on('error', reject);
+    request.on('error', error => reject(connectionError(error, 'Proxmox')));
     if (payload) request.write(payload);
     request.end();
   });
@@ -213,7 +215,7 @@ export async function getClusterHealth() {
   });
 }
 
-const RRD_TIMEFRAMES = new Set(['hour', 'day', 'week', 'month', 'year']);
+const RRD_SECONDS = { hour: 3600, day: 86400, week: 604800, month: 2592000, year: 31536000 };
 const MAX_RRD_POINTS = 480;
 const finiteMetric = value => {
   if (value === null || value === undefined || value === '') return null;
@@ -239,20 +241,44 @@ export function normalizeNodeRrd(rows) {
   }).filter(point => point.time !== null && (point.cpuPercent !== null || point.memoryPercent !== null)).sort((a, b) => a.time - b.time);
 }
 
-/** Averages and peak of every sample Proxmox returned, before the history is thinned for the chart. */
+/** RRD rows of exactly the period asked for: Proxmox 8 sends up to 45% more, so its "day" is 35 hours. */
+async function readRrd(path, timeframe) {
+  if (!Object.hasOwn(RRD_SECONDS, timeframe)) throw new Error('Unsupported RRD timeframe. Choose hour, day, week, month or year.');
+  const rows = await pveRequest(`${path}/rrddata?timeframe=${timeframe}&cf=AVERAGE`);
+  if (!Array.isArray(rows)) return [];
+  const newest = rows.reduce((latest, row) => Math.max(latest, Number(row?.time) || 0), 0);
+  return rows.filter(row => Number(row?.time) > newest - RRD_SECONDS[timeframe]);
+}
+
+/**
+ * Averages and peak of the whole period, before the history is thinned for the chart. Each sample counts for the
+ * time it stands for: after an upgrade to Proxmox 9, an old one covers 12 hours and a new one 30 minutes.
+ */
 function summarizeRrd(samples) {
+  const weights = samples.map(({ time }, i) => {
+    const step = Math.min(time - (samples[i - 1]?.time ?? -Infinity), (samples[i + 1]?.time ?? Infinity) - time);
+    return Number.isFinite(step) ? step : 1;
+  });
+  const average = key => {
+    let sum = 0; let total = 0;
+    samples.forEach((sample, i) => {
+      if (sample[key] === null) return;
+      sum += sample[key] * weights[i];
+      total += weights[i];
+    });
+    return total ? sum / total : null;
+  };
   const cpu = samples.map(sample => sample.cpuPercent).filter(value => value !== null);
   return {
-    cpuAvgPercent: mean(cpu),
+    cpuAvgPercent: average('cpuPercent'),
     cpuPeakPercent: cpu.length ? Math.max(...cpu) : null,
-    memoryAvgPercent: mean(samples.map(sample => sample.memoryPercent)),
+    memoryAvgPercent: average('memoryPercent'),
   };
 }
 
 export async function getNodeRrd({ node, timeframe = 'hour' }) {
   const safeNode = safeNodeName(node);
-  if (!RRD_TIMEFRAMES.has(timeframe)) throw new Error('Unsupported RRD timeframe. Choose hour, day, week, month or year.');
-  const samples = normalizeNodeRrd(await pveRequest(`/nodes/${safeNode}/rrddata?timeframe=${timeframe}&cf=AVERAGE`));
+  const samples = normalizeNodeRrd(await readRrd(`/nodes/${safeNode}`, timeframe));
   return {
     node,
     timeframe,
@@ -345,8 +371,7 @@ export async function getResourceRrd({ node, type, vmid, timeframe = 'hour' }) {
   const safeNode = safeNodeName(node);
   const safeType = safeResourceType(type);
   const safeId = safeVmid(vmid);
-  if (!RRD_TIMEFRAMES.has(timeframe)) throw new Error('Unsupported RRD timeframe. Choose hour, day, week, month or year.');
-  const samples = normalizeNodeRrd(await pveRequest(`/nodes/${safeNode}/${safeType}/${safeId}/rrddata?timeframe=${timeframe}&cf=AVERAGE`));
+  const samples = normalizeNodeRrd(await readRrd(`/nodes/${safeNode}/${safeType}/${safeId}`, timeframe));
   return { node, type: safeType, vmid: safeId, timeframe, samples: averageBuckets(samples, MAX_RRD_POINTS), summary: summarizeRrd(samples), fetchedAt: new Date().toISOString() };
 }
 
@@ -372,8 +397,7 @@ export function normalizeStorageRrd(rows) {
 export async function getStorageRrd({ node, storage, timeframe = 'day' }) {
   const safeNode = safeNodeName(node);
   if (typeof storage !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(storage)) throw new Error('Invalid storage identifier.');
-  if (!RRD_TIMEFRAMES.has(timeframe)) throw new Error('Unsupported RRD timeframe. Choose hour, day, week, month or year.');
-  const rows = await pveRequest(`/nodes/${safeNode}/storage/${encodeURIComponent(storage)}/rrddata?timeframe=${timeframe}&cf=AVERAGE`);
+  const rows = await readRrd(`/nodes/${safeNode}/storage/${encodeURIComponent(storage)}`, timeframe);
   return { node, storage, timeframe, samples: averageBuckets(normalizeStorageRrd(rows), MAX_RRD_POINTS), fetchedAt: new Date().toISOString() };
 }
 
@@ -698,6 +722,8 @@ export async function runNodeBackup({ node, vmid, storage, mode = 'snapshot', co
   if (!['zstd', 'gzip', 'lzo', 'none', '0'].includes(compress)) throw new Error('Invalid backup compression.');
   const pveCompress = compress === 'none' ? '0' : compress;
   const data = await pveRequest(`/nodes/${safeNode}/vzdump`, { method: 'POST', body: { vmid: safeId, storage, mode, compress: pveCompress } });
+  // Proxmox answers a plain "OK" and backs up nothing when the guest has moved to another node.
+  if (!String(data).startsWith('UPID:')) throw new Error(`Proxmox started no backup: guest ${safeId} is not on node ${node}.`);
   return { task: data, accepted: true };
 }
 

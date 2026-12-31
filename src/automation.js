@@ -193,6 +193,21 @@ function reading(value, max = Infinity) {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return null;
   return Math.max(0, Math.min(max, Number(value)));
 }
+/**
+ * Runs one job at a time. A job that hangs blocks the next ones for `maxMs` at most, so a single stuck
+ * request can never stop every later backup and alert.
+ */
+export function oneAtATime(job, maxMs, clock = Date.now) {
+  let startedAt = null;
+  return async () => {
+    const now = clock();
+    if (startedAt !== null && now - startedAt < maxMs) return;
+    if (startedAt !== null) console.warn('NEXUS automation: the last check never finished. Starting a new one.');
+    startedAt = now;
+    try { await job(); } finally { if (startedAt === now) startedAt = null; }
+  };
+}
+
 /** Metrics for the requested hours, averaged per node so that at most `limit` samples still cover the whole period. */
 export function listMetrics({ hours = 24, limit = 500 } = {}) {
   const cutoff = Date.now() - Math.max(1, Math.min(168, Number(hours) || 24)) * 3600000;
@@ -226,17 +241,21 @@ function readAlertHistory() {
   try { const parsed = JSON.parse(fs.readFileSync(alertHistoryFile(), 'utf8')); return Array.isArray(parsed) ? parsed : []; }
   catch { return [...memoryAlerts]; }
 }
+/** Keeps the newest 500, and older ones that are still going on. */
 function writeAlertHistory(alerts) {
-  memoryAlerts.splice(0, memoryAlerts.length, ...alerts);
-  try { atomicWriteJson(alertHistoryFile(), alerts.slice(-500)); } catch { /* in-memory fallback for demo/read-only runs */ }
+  const kept = alerts.filter((item, i) => i >= alerts.length - 500 || !item.resolvedAt);
+  memoryAlerts.splice(0, memoryAlerts.length, ...kept);
+  try { atomicWriteJson(alertHistoryFile(), kept); } catch { /* in-memory fallback for demo/read-only runs */ }
 }
+/** The newest alerts, plus every older one that is still going on. */
 export function listAlerts(limit = 100) {
+  const max = Math.max(1, Math.min(500, Number(limit) || 100));
   const disk = readAlertHistory();
   const seen = new Set();
   return [...disk, ...memoryAlerts].filter(item => {
     if (!item?.id || seen.has(item.id)) return false;
     seen.add(item.id); return true;
-  }).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, Math.max(1, Math.min(500, Number(limit) || 100)));
+  }).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).filter((item, i) => i < max || !item.resolvedAt);
 }
 export function acknowledgeAlert(id, at = new Date().toISOString()) {
   if (!safeId(id)) throw new Error('Invalid alert ID.');
@@ -372,7 +391,7 @@ export async function evaluateThresholdAlerts({ node, cpu, memoryPercent, cpuThr
       events.push(event);
       const history = readAlertHistory();
       history.push(event);
-      writeAlertHistory(history.slice(-500));
+      writeAlertHistory(history);
       if (webhookUrl) await send(webhookUrl, { ...event, acknowledgedAt: undefined }).catch(err => console.warn(`NEXUS webhook: ${err.message}`));
     } else if (!above && wasAbove) {
       const history = readAlertHistory();
@@ -381,7 +400,7 @@ export async function evaluateThresholdAlerts({ node, cpu, memoryPercent, cpuThr
         const index = history.findIndex(item => item.id === active.id);
         if (index >= 0) {
           history[index] = { ...history[index], resolvedAt: new Date().toISOString(), resolvedValue: value };
-          writeAlertHistory(history.slice(-500));
+          writeAlertHistory(history);
           if (webhookUrl) await send(webhookUrl, { type: 'threshold-resolved', node, metric, ...(target ? { target } : {}), value, threshold, alertId: active.id, at: history[index].resolvedAt }).catch(err => console.warn(`NEXUS webhook: ${err.message}`));
         }
       }
@@ -428,14 +447,16 @@ export async function runDueBackupPolicies({ now = new Date(), runBackup, demo =
 }
 
 const MAX_BACKUP_MS = 48 * 3_600_000; // stop asking about a task that Proxmox no longer knows
+const finishedTasks = new Set(); // report each failure once, even if the data folder can't be written
 
 /** "accepted" only means that a backup started. Ask Proxmox how it ended, keep the answer, and report a failure. */
 export async function checkStartedBackups({ now = new Date(), getTaskStatus, notify = async () => {} } = {}) {
-  const started = readPolicies().filter(policy => policy.lastResult === 'accepted' && policy.lastTask && !policy.lastOutcome && now - Date.parse(policy.lastRunAt) < MAX_BACKUP_MS);
+  const started = readPolicies().filter(policy => policy.lastResult === 'accepted' && policy.lastTask && !policy.lastOutcome && !finishedTasks.has(policy.lastTask) && now - Date.parse(policy.lastRunAt) < MAX_BACKUP_MS);
   await Promise.all(started.map(async policy => {
     const task = await getTaskStatus({ node: policy.node, upid: policy.lastTask }).catch(() => null); // asked again on the next tick
     if (!task?.exitstatus) return;
     const lastOutcome = String(task.exitstatus).slice(0, 180);
+    finishedTasks.add(policy.lastTask);
     recordRun(policy.id, { lastOutcome });
     if (lastOutcome === 'OK' || lastOutcome.startsWith('WARNINGS')) return;
     try { await notify({ type: 'scheduled-backup-failed', policy: policy.label, node: policy.node, vmid: policy.vmid, storage: policy.storage, error: lastOutcome, demo: false }); }

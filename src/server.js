@@ -14,7 +14,7 @@ import { getDockerStatus, listDockerContainers, getDockerContainerDetails, perfo
 import { listComposeProjects, inspectComposeProject, runComposeProject, listComposeUpdateHistory } from './compose.js';
 import { planBackupRetention, buildRestorePreflight } from './backup-lifecycle.js';
 import { proxyGuestTerminal, proxyGuestVnc } from './console-proxy.js';
-import { listBackupPolicies, createBackupPolicy, updateBackupPolicy, deleteBackupPolicy, listMaintenanceWindows, createMaintenanceWindow, updateMaintenanceWindow, deleteMaintenanceWindow, runDueMaintenanceReminders, listMetrics, recordMetric, runDueBackupPolicies, checkStartedBackups, evaluateThresholdAlerts, sendWebhook, detectWebhookFormat, listAlerts, acknowledgeAlert } from './automation.js';
+import { listBackupPolicies, createBackupPolicy, updateBackupPolicy, deleteBackupPolicy, listMaintenanceWindows, createMaintenanceWindow, updateMaintenanceWindow, deleteMaintenanceWindow, runDueMaintenanceReminders, listMetrics, recordMetric, runDueBackupPolicies, checkStartedBackups, oneAtATime, evaluateThresholdAlerts, sendWebhook, detectWebhookFormat, listAlerts, acknowledgeAlert } from './automation.js';
 import { listBookmarks, createBookmark, updateBookmark, deleteBookmark } from './bookmarks.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +25,7 @@ let updateCheckCache = null;
 let updateCheckInFlight = null;
 let eacRateCache = null;
 let eacRateInFlight = null;
+let eacRateDownloaded = null;
 const eacTariffPath = path.resolve(__dirname, '../data/eac-tariff.json');
 try { appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')).version || appVersion; } catch { /* ignore */ }
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
@@ -232,6 +233,7 @@ const server = http.createServer(async (req, res) => {
         alertMemoryThreshold: config.alertMemoryThreshold,
         alertStorageThreshold: config.alertStorageThreshold,
         timezone: config.timezone,
+        pveTimeoutMs: config.requestTimeoutMs,
         trustProxy: Boolean(config.trustProxy),
         activeSessions: config.demo ? 1 : sessionStats(),
       });
@@ -499,7 +501,7 @@ const server = http.createServer(async (req, res) => {
       };
       const force = url.searchParams.get('refresh') === '1';
       const now = Date.now();
-      const ttlMs = eacRateCache?.source === 'remote' ? 12 * 60 * 60 * 1000 : 10 * 60 * 1000;
+      const ttlMs = eacRateCache?.online ? 12 * 60 * 60 * 1000 : 10 * 60 * 1000;
       if (force || !eacRateCache || now - eacRateCache.checkedAt > ttlMs) {
         if (!eacRateInFlight) {
           eacRateInFlight = (async () => {
@@ -512,11 +514,14 @@ const server = http.createServer(async (req, res) => {
               const resp = await fetch('https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/data/eac-tariff.json', { signal: AbortSignal.timeout(4000) });
               if (resp.ok) remoteData = validateTariff(await resp.json());
             } catch { /* offline fallback */ }
-            const chosen = remoteData || localData;
+            // Newest month wins: going offline, or a slow release, must not bring older rates back.
+            eacRateDownloaded = remoteData || eacRateDownloaded;
+            const useDownload = eacRateDownloaded && !(localData?.effectiveMonth > eacRateDownloaded.effectiveMonth);
             eacRateCache = {
               checkedAt: Date.now(),
-              source: remoteData ? 'remote' : localData ? 'bundled' : 'unavailable',
-              tariff: chosen,
+              online: Boolean(remoteData),
+              source: useDownload ? 'remote' : localData ? 'bundled' : 'unavailable',
+              tariff: useDownload ? eacRateDownloaded : localData,
             };
             return eacRateCache;
           })().finally(() => { eacRateInFlight = null; });
@@ -1260,11 +1265,8 @@ try {
 }
 
 
-let automationTickRunning = false;
 let lastMetricsMinute = '';
-async function automationTick() {
-  if (automationTickRunning) return;
-  automationTickRunning = true;
+const automationTick = oneAtATime(async () => {
   try {
     const now = new Date();
     const notify = event => {
@@ -1304,8 +1306,7 @@ async function automationTick() {
       }
     }
   } catch (error) { console.warn(`NEXUS automation tick: ${error.message}`); }
-  finally { automationTickRunning = false; }
-}
+}, 10 * 60_000);
 
 server.on('upgrade', (req, socket, head) => {
   socket.once('error', () => {});
