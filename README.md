@@ -26,7 +26,7 @@ NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homel
 - Manual guest backups, task status/log inspection, read-only backup capacity preflight, non-destructive retention review (never deletes archives automatically), restore preflight and restore to a **new guest ID** only.
 - Full clone of an existing guest to a new validated ID and name.
 - Guided QEMU VM creation from detected ISOs and unprivileged LXC creation from detected templates, with storage/bridge filtering, ID collision checks, RAM/vCPU/disk headroom preview, server-side disk-space preflight and stopped-by-default creation.
-- Read-only storage, bridge/interface/bond/VLAN networking, host services, physical disks/SMART, package updates, APT repositories and recent APT transaction history (where host and API permissions allow).
+- Read-only storage, bridge/interface/bond/VLAN networking, host services, physical disks/SMART, package updates and APT repositories (where host and API permissions allow).
 - Optional separate Proxmox Backup Server (PBS) integration using its own HTTPS endpoint and API token: datastore capacity, snapshot inventory, verification state, verify-job schedules, freshness/coverage summaries, bounded task logs and guarded PBS snapshot restore through a matching PBS storage configured in Proxmox VE.
 
 ### Docker and Compose (optional, disabled by default)
@@ -43,11 +43,17 @@ NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homel
 - Optional HTTPS webhook notifications (`NEXUS_WEBHOOK_URL`) with auto-detected or explicit formatting (`NEXUS_WEBHOOK_FORMAT=auto|generic|discord|ntfy|telegram`, optional `NEXUS_TELEGRAM_CHAT_ID`) and a webhook test action on Operations.
 - Custom App Launcher bookmarks persisted under `${NEXUS_DATA_DIR}/bookmarks.json` (HTTP/HTTPS validated, up to 50 entries) and searchable from the Command Palette (`Ctrl+K` / `Cmd+K`).
 
+### Power & Cost
+- Watts are **estimated** from Proxmox's CPU load and a hardware preset. Enter a smart-plug reading for an exact number.
+- Monthly cost, the 2-month bill and CO₂ use Proxmox's own 30-day CPU average (or the last day on a new server), never the load of the current moment.
+- Cyprus EAC Tariff 01 rates come from [`data/eac-tariff.json`](data/eac-tariff.json) in this repository. NEXUS checks GitHub for a newer copy and uses the bundled one when offline. EAC changes the fuel charge every month and the file is updated by hand, so the page shows which month the rates belong to and warns when they are from an earlier one.
+- Also shows the last 24 hours as a graph, the CPU-driven power of each guest, and a rough UPS runtime.
+
 ### Security, diagnostics and UI
 - Live-mode administrator login with full-screen overlay, scrypt password hashing, persistent SHA-256-hashed sessions (`/data/sessions.json`, mode `0600`, surviving container restarts without storing raw session IDs), revoke-all-sessions control (`POST /api/auth/logout-all`), session cookies (`SameSite=Strict`, optional `Secure`), bounded login throttling (with opt-in `TRUST_PROXY` support) and exact same-origin `Origin` checks on login, logout and live-mode writes.
 - Backend-only Proxmox and PBS API tokens; allow-listed, validated mutations; persistent audit log under `NEXUS_DATA_DIR` (`/data`).
 - Read-only deployment diagnostics on Settings (mode, credentials completeness, auth, HTTPS, optional PBS/Docker, Compose path, `/data` access and webhook) without exposing secret values, secret-free JSON state export (`GET /api/export-state`) and deduplicated import (`POST /api/import-state` for bookmarks, backup policies and maintenance windows), and optional cached GitHub update check (`GET /api/update-check`).
-- Offline-ready React UI (`web/`) with self-hosted `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@xterm/xterm`, and `@novnc/novnc` (`1.7.0`), offering a **Power & Cost** tab (Cyprus EAC Tariff 01 bill, CO₂, UPS runtime, and per-guest share estimator), 6 calm accent palettes, Warm Dark/Carbon/Warm Paper surface themes, compact density mode, and tuned contrast variables for badges and Recharts graphs. *(Caveat: the legacy fallback UI in `public/` still references pinned CDN assets for xterm.js/noVNC and Google Fonts, and the optional `GET /api/update-check` endpoint makes a cached outbound request to GitHub when invoked.)*
+- Offline-ready React UI (`web/`) with self-hosted `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@xterm/xterm`, and `@novnc/novnc` (`1.7.0`), offering a **Power & Cost** tab (see above), 6 calm accent palettes, Warm Dark/Carbon/Warm Paper surface themes, compact density mode, and tuned contrast variables for badges and Recharts graphs. *(Caveat: the legacy fallback UI in `public/` still references pinned CDN assets for xterm.js/noVNC and Google Fonts, and the optional `GET /api/update-check` endpoint makes a cached outbound request to GitHub when invoked.)*
 - Non-root container user (`node`), read-only root filesystem, dropped Linux capabilities, `json-file` log rotation and `no-new-privileges`.
 
 NEXUS deliberately does **not** expose a Proxmox host shell, arbitrary Docker `exec`, disk formatting, storage-pool creation/deletion, firewall/SDN/network editing, guest deletion, backup overwrite/auto-deletion, Docker container/volume deletion or automatic Compose rollback. See [docs-ROADMAP.md](docs-ROADMAP.md) and [docs-SECURITY.md](docs-SECURITY.md).

@@ -1,5 +1,47 @@
 # Changelog
 
+## 2.17.1 — Accurate numbers and honest status — 2026-12-31
+
+### Power & Cost
+- Monthly cost, the 2-month bill and CO₂ now use Proxmox's own **30-day CPU average**. Before, the load of that very second was multiplied into a monthly bill. Overview and Power & Cost share the same maths and always agree.
+- The 24-hour graph and its min/avg/max cover the full 24 hours; before, they covered only the last 2.
+- UPS runtime uses real battery energy (V × Ah) instead of the UPS watt rating, which overstated it about 8 times. Saved settings are converted.
+- Guest power is split by CPU cores really used, and the idle server has its own row.
+- EAC rates show their month and warn once they are from an earlier one. "Check now" says so when it could not go online, and typed rates are no longer overwritten by a slow check.
+
+### Connection and alerts
+- When Proxmox or NEXUS stops answering, the top bar, sidebar and Overview say **Not responding**, and every page shows a banner with the age of the numbers, the reason and a Retry button. Before, everything kept saying "Live & online".
+- Alerts reload about once a minute, and a tab you come back to refreshes at once. "Live" is no longer shown while auto-refresh is paused.
+- A missing reading is no longer stored as 0%, and can neither raise nor resolve an alert.
+
+### Charts and history
+- The 24h, 30d and 1y charts cover their whole period on Proxmox 9, which sends more points than the dashboard kept. Averages and peaks use every point.
+- Memory history now works for the Proxmox host; it was always empty. Charts leave a gap where the server was off.
+
+### Overview, guests, storage and health
+- Host updates say **Can't check** when Proxmox refuses the list, instead of "Up to date". Package names, versions and enabled repositories are read correctly.
+- Disk temperature is shown, and a failing disk is red.
+- VM disks show their size instead of "0%", because Proxmox does not report how full they are. Unreachable storage reads **Offline**, and another pool that is nearly full is named on the Overview.
+- Templates are marked, can be cloned but not started, and no longer count as guests.
+- Failed tasks are red, and long task logs keep their end. "Runway" is now "Full in (estimate)" and says what it is based on.
+- Server Health gives the reason when a list could not be read instead of "(0)" or "Disabled", and shows the real state of HA guests, SDN zones and the node firewall.
+- **Fixed possible data loss:** saving the settings of a guest whose details had failed to load would have wiped its notes and tags.
+
+### Backups, schedules and Backup Server
+- A scheduled backup shows how it really ended. A failed one used to keep a green "accepted"; now it is red, and a backup that fails after it started is also reported to the webhook and in History.
+- A schedule in the hour the clocks skip in spring (such as the "Weekly Sun 03:00" preset) is no longer lost, and the page names the timezone and clock the schedules use.
+- Backups are read from a node that is online. With the first node switched off, the page claimed "No backup archives found".
+- **Fixed a wrong-guest mix-up:** when the selected guest disappeared, the form showed another one but still sent the old one.
+- A backup or restore check that could not run is red instead of looking passed, and only names what it really checked.
+- Backup Server lists scheduled verification and clean-up tasks, shows failures in red, and says when a datastore cannot be read instead of "0%".
+
+### Docker, apps and settings
+- Containers that are unhealthy, crash-looping, paused or have crashed are shown as such, and a list that could not be loaded no longer reads as 0 or "none".
+- "Update available" appears only when no recorded digest matches the registry.
+- The limits form shows the container's real limits or nothing, and says when Docker kept the old ones. (Docker can change a limit, but not remove it.)
+- Settings shows no default values while the status is unknown. "Refresh" on Operations reloads the open tab, and the Command Palette finds every container.
+- Proxmox errors include the reason it gave, such as the missing permission. Dates from another year show the year.
+
 ## 2.17.0 — Calm UX Polish, Alert Bell, Health Strip & Smart App Launcher — 2026-12-31
 - Added a **top-bar Alert Bell** (`AppShell.tsx`) showing unacknowledged alerts (with 1-click acknowledge) and new NEXUS version notifications.
 - Updated **Overview** (`OverviewView.tsx`) with a compact **Power & Health strip** (estimated `W` + `€/mo`, real Proxmox load average, SMART disk health/temp, and pending APT updates), collapsed the setup checklist by default once Proxmox and guests are connected, and removed leftover blue/cyan hover accents so everything matches the active theme palette.

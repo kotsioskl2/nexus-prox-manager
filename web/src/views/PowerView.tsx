@@ -164,7 +164,7 @@ export function PowerView({
             A simple estimate of how much electricity your server uses and costs.
           </p>
           {outdated && (
-            <p className="text-xs text-amber-400 mt-1.5">
+            <p className="text-xs text-[var(--badge-amber)] mt-1.5">
               Still using {formatTariffMonth(cfg.tariffMonth)} rates. ΑΗΚ changes the fuel charge every month, so check it
               against your latest bill.
             </p>
