@@ -59,6 +59,13 @@ const NEARLY_FULL_PCT = 85;
 
 const TASK_ICON = { cyan: 'accent-text', green: 'text-emerald-400', amber: 'text-amber-400', red: 'text-rose-400' };
 
+function describeDisks({ disksTotal, disksPassed, disksFailed, maxTempC }: { disksTotal: number; disksPassed: number; disksFailed: number; maxTempC: number | null }): string {
+  if (disksFailed) return `${disksFailed} of ${disksTotal} failing`;
+  if (!disksPassed) return `${disksTotal} disk${disksTotal > 1 ? 's' : ''} found`;
+  const healthy = disksPassed === disksTotal ? `${disksPassed}/${disksTotal} healthy` : `${disksPassed} healthy · ${disksTotal - disksPassed} unknown`;
+  return maxTempC === null ? healthy : `${healthy} · ${maxTempC}°C`;
+}
+
 const storagePct = (s: ProxmoxResource) => pct(s.disk ?? s.used, s.maxdisk ?? s.total);
 
 /** The pool guests live on: the usual Proxmox names first, even while offline, so a dead disk isn't hidden. */
@@ -194,9 +201,11 @@ export function OverviewView({
   const pveLive = pveOk && connection !== 'lost';
   const readyCount = [pveLive, guestsOk, dockerOk, backupOk].filter(Boolean).length;
 
+  // Before the first answer nothing looks connected, so wait for it.
+  const needsSetup = overview ? !pveOk || !guestsOk : connection === 'lost';
   useEffect(() => {
-    if (!pveOk || !guestsOk) setGuideOpen(true);
-  }, [pveOk, guestsOk]);
+    if (needsSetup) setGuideOpen(true);
+  }, [needsSetup]);
 
   const { samples, summary } = history;
   const values = (key: 'cpuPercent' | 'memoryPercent') =>
@@ -372,7 +381,7 @@ export function OverviewView({
           </div>
           <div className="min-w-0">
             <div className="text-[11px] text-[var(--text-soft)]">Host load (1·5·15m)</div>
-            <div className="text-sm font-mono font-medium text-[var(--text)] tabular-nums truncate">
+            <div className="text-sm font-mono font-medium text-[var(--text)] tabular-nums">
               {loadAvgStr}
             </div>
           </div>
@@ -383,19 +392,18 @@ export function OverviewView({
           onClick={() => onOpenOps('system')}
           className="nexus-card p-3.5 text-left flex items-center gap-3 hover:border-[var(--accent-border)] transition-colors cursor-pointer"
         >
-          <div className="w-9 h-9 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] flex items-center justify-center text-emerald-400 shrink-0">
+          <div
+            className={cn(
+              'w-9 h-9 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] flex items-center justify-center shrink-0',
+              healthSummary?.disksFailed ? 'text-rose-400' : 'text-emerald-400'
+            )}
+          >
             <HardDrive className="w-4 h-4" />
           </div>
           <div className="min-w-0">
             <div className="text-[11px] text-[var(--text-soft)]">Disks &amp; SMART</div>
-            <div className="text-sm font-semibold text-[var(--text)] tabular-nums truncate">
-              {!healthSummary || !healthSummary.disksTotal
-                ? 'Check health'
-                : healthSummary.disksFailed > 0
-                ? `${healthSummary.disksFailed} warning${healthSummary.disksFailed > 1 ? 's' : ''}`
-                : healthSummary.disksPassed > 0
-                ? `${healthSummary.disksPassed}/${healthSummary.disksTotal} healthy${healthSummary.maxTempC !== null ? ` · ${healthSummary.maxTempC}°C` : ''}`
-                : `${healthSummary.disksTotal} disk${healthSummary.disksTotal > 1 ? 's' : ''} found`}
+            <div className="text-sm font-semibold text-[var(--text)] tabular-nums">
+              {healthSummary?.disksTotal ? describeDisks(healthSummary) : 'Check health'}
             </div>
           </div>
         </button>

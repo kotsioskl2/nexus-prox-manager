@@ -112,7 +112,7 @@ export function PowerView({
         .filter((s) => s.cpuPercent != null)
         .map((s) => ({
           label: new Date(s.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          watts: Number(estimateWallWatts(Number(s.cpuPercent), cfg).toFixed(1)),
+          watts: estimateWallWatts(Number(s.cpuPercent), cfg),
         })),
     [day, cfg]
   );
@@ -380,7 +380,7 @@ export function PowerView({
                     color: 'var(--text)',
                     fontSize: '12px',
                   }}
-                  formatter={(v: any) => [`${v} W`, 'Power']}
+                  formatter={(v: any) => [`${Number(v).toFixed(1)} W`, 'Power']}
                 />
                 <Area
                   type="monotone"

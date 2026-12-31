@@ -133,6 +133,27 @@ describe('OverviewView', () => {
     expect(tile()).toHaveTextContent('Offlinelocal-lvm');
   });
 
+  it.each([
+    [['PASSED', 'FAILED!'], '1 of 2 failing', 'text-rose-400'],
+    [['PASSED', 'UNKNOWN'], '1 healthy · 1 unknown', 'text-emerald-400'],
+  ])('describes disks reporting %s as "%s"', async (healths, text, colour) => {
+    fakeNexus({ '/api/nodes/pve/inventory': { body: { disks: healths.map((health) => ({ health, smart: { health, temperature: null } })) } } });
+    render(view());
+    const tile = (await screen.findByText(text)).closest('button');
+    expect(tile?.querySelector('svg')?.parentElement).toHaveClass(colour);
+  });
+
+  it('keeps the setup checklist closed once Proxmox and guests are there', () => {
+    fakeNexus();
+    const guest: ProxmoxResource = { id: 'lxc/200', type: 'lxc', node: 'pve', vmid: 200, name: 'web', status: 'running' };
+    const connected = { status: { demo: false, pveConfigured: true } as any, overview: overview([guest]) };
+    const { rerender } = render(view({ ...connected, overview: null, connection: 'connecting' }));
+    rerender(view(connected));
+    expect(screen.queryByText('Guests discovered')).toBeNull();
+    rerender(view({ ...connected, overview: overview([]) }));
+    expect(screen.getByText('Check token ACLs')).toBeInTheDocument();
+  });
+
   it('colours failed tasks red', async () => {
     fakeNexus();
     render(view());
