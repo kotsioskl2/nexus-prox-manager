@@ -1,18 +1,19 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import type { ProxmoxResource } from '../types';
 import { PbsTab } from '../views/ops/PbsTab';
 
 const now = Math.floor(Date.now() / 1000);
 const snapshot = (backupTime: number, state: string) => ({ store: 'main', backupType: 'vm', backupId: '100', backupTime, verification: { state } });
 
-function tab(pbs: object) {
+function tab(pbs: object, storages: ProxmoxResource[] = []) {
   return (
     <PbsTab
       pbs={{ configured: true, datastores: [], snapshots: [], tasks: [], errors: {}, ...pbs }}
       nodes={['old', 'pve']}
       primaryNode="pve"
-      storages={[]}
+      storages={storages}
       toast={() => {}}
       confirm={async () => true}
     />
@@ -39,6 +40,16 @@ describe('PbsTab', () => {
     expect(screen.getByText(/lacks the Datastore\.Audit permission/)).toBeInTheDocument();
     expect(screen.getByText('No snapshots visible')).toBeInTheDocument();
     expect(screen.getByText('No backup or verify tasks visible')).toBeInTheDocument();
+  });
+
+  it('offers only storage of the node the guest is restored on', () => {
+    const on = (node: string, storage: string, content = 'images'): ProxmoxResource => ({ id: `storage/${node}/${storage}`, type: 'storage', node, storage, content });
+    render(tab({ snapshots: [snapshot(now, 'ok')] }, [on('old', 'usb'), on('old', 'nas'), on('pve', 'nas'), on('pve', 'iso-only', 'iso')]));
+    fireEvent.change(screen.getByLabelText('Snapshot'), { target: { value: screen.getByRole<HTMLOptionElement>('option', { name: /^main: vm\/100/ }).value } });
+    const offered = () => within(screen.getByLabelText('Target storage (optional)')).getAllByRole('option').map((option) => option.textContent);
+    expect(offered()).toEqual(['Use Proxmox default', 'nas']);
+    fireEvent.change(screen.getByLabelText('Node'), { target: { value: 'old' } });
+    expect(offered()).toEqual(['Use Proxmox default', 'usb', 'nas']);
   });
 
   it('colours failed tasks red and running ones as running', () => {

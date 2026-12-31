@@ -14,7 +14,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { clampPercent, cn, formatBytes, formatDuration, isRunning, isTemplate, pct, pickPrimaryNode } from '../lib/format';
+import { clampPercent, cn, formatBytes, formatDuration, formatPercent, isRunning, isTemplate, pct, pickPrimaryNode } from '../lib/format';
 import { CpuMemoryChart } from '../components/Charts';
 import { GuestTerminal, QemuVncConsole } from '../components/GuestConsole';
 import { TaskMonitor } from '../components/TaskMonitor';
@@ -39,7 +39,7 @@ const ramPercent = (g: ProxmoxResource) => (isRunning(g.status) && g.maxmem ? pc
 /** Proxmox cannot see inside a VM's disk and always sends 0, so only a container has a real figure. */
 const diskPercent = (g: ProxmoxResource) =>
   g.type === 'lxc' && Number(g.disk) > 0 ? pct(g.disk, g.maxdisk) : null;
-const percentText = (value: number | null) => (value === null ? '—' : `${Math.round(value)}%`);
+const percentText = (value: number | null) => (value === null ? '—' : formatPercent(value));
 
 function Reading({
   label,

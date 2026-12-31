@@ -140,6 +140,14 @@ describe('OverviewView', () => {
     expect(screen.getByText('Processor').closest('section')).toHaveTextContent(new RegExp(`CPU${text}$`));
   });
 
+  it('does not call a storage without a size offline or empty', async () => {
+    fakeNexus();
+    render(view({ overview: overview([pool('san', 0, { plugintype: 'iscsi', maxdisk: 0 })]) }));
+    await screen.findByText('Up to date');
+    expect(screen.getByText('Storage pools').closest('section')).toHaveTextContent('san—Size not reported');
+    expect(screen.queryByText('Offline')).toBeNull();
+  });
+
   it('names nodes that are offline', async () => {
     fakeNexus();
     render(view());

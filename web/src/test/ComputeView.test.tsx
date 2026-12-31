@@ -58,6 +58,11 @@ describe('ComputeView guest list', () => {
     expect(card('lab').getByText('RAM —')).toBeInTheDocument();
   });
 
+  it('shows the CPU of a quiet guest with one decimal instead of 0%', () => {
+    renderView([{ ...vm, cpu: 0.0031 }]);
+    expect(card('web').getByText('CPU 0.3%')).toBeInTheDocument();
+  });
+
   it('marks templates, leaves them out of the counts and never offers to start them', () => {
     renderView([vm, stoppedVm, container, template]);
     for (const name of ['All (4)', 'VMs (2)', 'LXCs (1)', 'Running (2)', 'Stopped (1)', 'Templates (1)']) {

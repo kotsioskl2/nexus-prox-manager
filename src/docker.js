@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { config } from './config.js';
+import { connectionError } from './net.js';
 
 const CLIENT_MAX_API_VERSION = '1.57';
 let negotiatedApiVersion = null;
@@ -60,6 +61,7 @@ async function requestDocker(path, { method = 'GET', body = null, timeoutMs = 70
     const req = http.request({ socketPath: socket, path: `${prefix}${path}`, method, timeout: timeoutMs, headers: { Accept: 'application/json', ...headers, ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}) } }, res => {
       const chunks = [];
       let size = 0;
+      res.on('error', error => reject(connectionError(error, 'Docker'))); // without this, a cut-off answer never settles
       res.on('data', chunk => {
         size += chunk.length;
         if (size > 4 * 1024 * 1024) { req.destroy(new Error('Docker API response exceeded 4 MB.')); return; }
@@ -70,7 +72,8 @@ async function requestDocker(path, { method = 'GET', body = null, timeoutMs = 70
         const text = rawBuffer.toString('utf8');
         let data = raw ? rawBuffer : null;
         if (!raw && text) { try { data = JSON.parse(text); } catch { data = text; } }
-        if ((res.statusCode || 500) < 200 || (res.statusCode || 500) >= 300) {
+        // 304: the container was already started or stopped, so there was nothing left to do.
+        if (res.statusCode !== 304 && ((res.statusCode || 500) < 200 || (res.statusCode || 500) >= 300)) {
           const detail = typeof data === 'string' ? data : data?.message || `HTTP ${res.statusCode}`;
           const error = new Error(`Docker API error: ${detail}`);
           error.statusCode = res.statusCode || 500;
@@ -79,7 +82,7 @@ async function requestDocker(path, { method = 'GET', body = null, timeoutMs = 70
       });
     });
     req.on('timeout', () => req.destroy(new Error('Timed out connecting to Docker.')));
-    req.on('error', reject);
+    req.on('error', error => reject(connectionError(error, 'Docker')));
     if (payload) req.write(payload);
     req.end();
   });
@@ -444,12 +447,14 @@ export async function streamDockerContainerLogs({ id, tail = 100, onLine, onErro
   const safeTail = Math.max(1, Math.min(200, Number(tail) || 100));
   await negotiateApiVersion();
   const socket = socketPath();
+  const fail = error => { if (!signal?.aborted) onError?.(connectionError(error, 'Docker')); };
   const req = http.request({
     socketPath: socket,
     path: `/${negotiatedApiVersion}/containers/${safeId}/logs?stdout=1&stderr=1&follow=1&timestamps=1&tail=${safeTail}`,
     method: 'GET',
     headers: { Accept: 'application/octet-stream' },
   }, res => {
+    res.on('error', fail);
     if ((res.statusCode || 500) < 200 || (res.statusCode || 500) >= 300) {
       let msg = '';
       res.on('data', chunk => { if (msg.length < 1024) msg += chunk.toString('utf8'); });
@@ -490,11 +495,8 @@ export async function streamDockerContainerLogs({ id, tail = 100, onLine, onErro
       }
       onClose?.();
     });
-    res.on('error', err => onError?.(err));
   });
-  req.on('error', err => {
-    if (!signal?.aborted) onError?.(err);
-  });
+  req.on('error', fail);
   if (signal) {
     const abort = () => { req.destroy(); };
     if (signal.aborted) abort();

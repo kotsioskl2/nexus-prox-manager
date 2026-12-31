@@ -44,12 +44,13 @@ function estimateFull(month: History | null, used: number, total: number): { val
   if (span < MIN_HISTORY_DAYS) return { value: 'Too early to tell', note: `Needs ${MIN_HISTORY_DAYS} days of history` };
   const basis = `the last ${Math.round(span)} days`;
 
-  // Least-squares line through every point, so one odd reading cannot swing the result.
-  const meanDay = pts.reduce((sum, p) => sum + p.day, 0) / pts.length;
-  const meanUsed = pts.reduce((sum, p) => sum + p.used, 0) / pts.length;
-  const bytesPerDay =
-    pts.reduce((sum, p) => sum + (p.day - meanDay) * (p.used - meanUsed), 0) /
-    pts.reduce((sum, p) => sum + (p.day - meanDay) ** 2, 0);
+  // Least-squares line through every point, so one odd reading cannot swing the result. Each point counts for the
+  // time it stands for: after an upgrade to Proxmox 9, an old one covers 12 hours and a new one 30 minutes.
+  const weights = pts.map((p, i) => Math.min(p.day - (pts[i - 1]?.day ?? -Infinity), (pts[i + 1]?.day ?? Infinity) - p.day));
+  const sum = (value: (p: { day: number; used: number }) => number) => pts.reduce((total, p, i) => total + value(p) * weights[i], 0);
+  const meanDay = sum((p) => p.day) / sum(() => 1);
+  const meanUsed = sum((p) => p.used) / sum(() => 1);
+  const bytesPerDay = sum((p) => (p.day - meanDay) * (p.used - meanUsed)) / sum((p) => (p.day - meanDay) ** 2);
   if (bytesPerDay <= 0) return { value: 'Not filling up', note: `Based on ${basis}` };
   const daysLeft = (total - used) / bytesPerDay;
   return {

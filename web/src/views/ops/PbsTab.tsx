@@ -49,6 +49,7 @@ export function PbsTab({
 
   const requiredContent = selectedSnap?.backupType === 'ct' ? 'rootdir' : selectedSnap?.backupType === 'vm' ? 'images' : null;
   const targetStorages = storages.filter((s) => {
+    if (s.node !== (destNode || defaultNode)) return false; // a storage may exist on one node only
     if (!requiredContent || !s.content) return true;
     return s.content.split(',').map((v) => v.trim()).includes(requiredContent);
   });

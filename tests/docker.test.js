@@ -137,13 +137,14 @@ test('Docker adapter talks to an allow-listed mock Engine API over a Unix socket
   assert.throws(() => docker.dockerInternals.canonicalTag('image name:latest'));
 });
 
-test('a container that is slow to stop is still stopping, not a failure; a real Docker error is one', async t => {
+test('a container that is slow to stop, or already started, is not a failure; a real Docker error is one', async t => {
   try { fs.unlinkSync(socketPath); } catch {}
   let hungUp = false;
   const engine = http.createServer((req, res) => {
     if (req.url === '/version') return res.end(JSON.stringify({ Version: '29.2', ApiVersion: '1.53', MinAPIVersion: '1.44' }));
     if (req.url === `/v1.53/containers/${sampleId}/stop?t=10`) return res.on('close', () => { hungUp = true; }); // Docker answers once it has stopped
-    res.writeHead(500); res.end(JSON.stringify({ message: 'no space left on device' }));
+    if (req.url.endsWith('/start')) { res.writeHead(304); return res.end(); }
+    res.writeHead(500); return res.end(JSON.stringify({ message: 'no space left on device' }));
   });
   await new Promise((resolve, reject) => { engine.once('error', reject); engine.listen(socketPath, resolve); });
   t.after(async () => {
@@ -155,7 +156,31 @@ test('a container that is slow to stop is still stopping, not a failure; a real 
 
   assert.deepEqual(await adapter.performDockerAction({ id: sampleId, action: 'stop', waitMs: 50 }), { accepted: true, id: sampleId, action: 'stop', pending: true });
   assert.equal(hungUp, false, 'the request stays open, because hanging up could cut the stop short');
+  assert.deepEqual(await adapter.performDockerAction({ id: sampleId, action: 'start' }), { accepted: true, id: sampleId, action: 'start' });
   await assert.rejects(adapter.performDockerAction({ id: sampleId, action: 'restart' }), /no space left on device/);
+});
+
+test('a Docker answer that breaks off is an error, not an endless wait', async t => {
+  try { fs.unlinkSync(socketPath); } catch {}
+  const engine = http.createServer((req, res) => {
+    if (req.url === '/version') return res.end(JSON.stringify({ ApiVersion: '1.53', MinAPIVersion: '1.44' }));
+    res.writeHead(req.url.includes('/logs') && !req.url.includes(sampleId) ? 404 : 200, { 'content-length': 9000 });
+    res.write('[');
+    return setTimeout(() => res.socket.destroy(), 20); // Docker restarts
+  });
+  await new Promise((resolve, reject) => { engine.once('error', reject); engine.listen(socketPath, resolve); });
+  t.after(async () => {
+    await new Promise(resolve => engine.close(resolve));
+    try { fs.unlinkSync(socketPath); } catch {}
+  });
+  const adapter = await import('../src/docker.js?cut-off');
+  const reason = 'Docker closed the connection before its answer was complete.';
+
+  await assert.rejects(adapter.listDockerContainers(), { message: reason });
+  for (const id of [sampleId, 'gone']) {
+    const error = await new Promise(resolve => adapter.streamDockerContainerLogs({ id, onError: resolve }));
+    assert.equal(error.message, reason);
+  }
 });
 
 test('container health is read from the wording Docker uses', () => {

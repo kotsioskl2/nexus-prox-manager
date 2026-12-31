@@ -71,6 +71,20 @@ describe('StorageView', () => {
     expect(screen.getByText('~50 days')).toBeInTheDocument();
   });
 
+  it('gives every day the same weight, however often Proxmox measured it', async () => {
+    // Flat for 27 days, then 10 GB in 3 days. Before the upgrade to Proxmox 9 there was one reading every 12 hours, now one every 30 minutes.
+    const at = (hour: number) => ({ time: hour * HOUR, used: (40 + (Math.max(0, hour - 27 * 24) * 10) / 72) * GB, total: 100 * GB });
+    const upgraded = [...Array.from({ length: 54 }, (_, i) => at(i * 12)), ...Array.from({ length: 145 }, (_, i) => at(27 * 24 + i / 2))];
+    const even = Array.from({ length: 1441 }, (_, i) => at(i / 2));
+    const daysLeft = async (month: object[]) => {
+      const { unmount } = renderView([{ ...pool, disk: 90 * GB }], month);
+      const text = (await screen.findByText(/^~\d+ days$/)).textContent!;
+      unmount();
+      return Number(text.match(/\d+/)![0]);
+    };
+    expect(Math.abs((await daysLeft(upgraded)) - (await daysLeft(even)))).toBeLessThanOrEqual(1);
+  });
+
   it.each([
     ['Too early to tell', growth(48, 1, 1)],
     ['Not filling up', growth(31, 24, 0)],
