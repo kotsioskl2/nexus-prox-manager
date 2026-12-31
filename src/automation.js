@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { averageBuckets } from './samples.js';
 
+const MAX_METRICS = 7500; // one sample a minute: 24 h for five nodes
+const MAX_METRIC_FILE_BYTES = 2 * 1024 * 1024; // larger than MAX_METRICS lines, or every sample would rewrite the file
 const dataDir = () => process.env.NEXUS_DATA_DIR || '/data';
 const policyFile = () => path.join(dataDir(), 'backup-policies.json');
 const metricFile = () => path.join(dataDir(), 'metrics.jsonl');
@@ -168,14 +171,14 @@ export function updateBackupPolicy(id, patch) {
   writePolicies(items); return items[index];
 }
 export function recordMetric({ at = new Date().toISOString(), node, cpu, memoryPercent, memoryUsed, memoryTotal, uptime }) {
-  const sample = { at, node: String(node || '').slice(0, 64), cpu: clamp(cpu), memoryPercent: clamp(memoryPercent), memoryUsed: finite(memoryUsed), memoryTotal: finite(memoryTotal), uptime: finite(uptime) };
-  memoryMetrics.push(sample); if (memoryMetrics.length > 2000) memoryMetrics.shift();
+  const sample = { at, node: String(node || '').slice(0, 64), cpu: reading(cpu, 100), memoryPercent: reading(memoryPercent, 100), memoryUsed: reading(memoryUsed), memoryTotal: reading(memoryTotal), uptime: reading(uptime) };
+  memoryMetrics.push(sample); if (memoryMetrics.length > MAX_METRICS) memoryMetrics.shift();
   try {
     ensureDir();
     const file = metricFile();
     fs.appendFileSync(file, `${JSON.stringify(sample)}\n`, { mode: 0o600 });
-    if (fs.statSync(file).size > 1024 * 1024) {
-      const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-2000);
+    if (fs.statSync(file).size > MAX_METRIC_FILE_BYTES) {
+      const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-MAX_METRICS);
       const tmp = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, `${lines.join('\n')}\n`, { mode: 0o600 });
       fs.renameSync(tmp, file);
@@ -185,18 +188,28 @@ export function recordMetric({ at = new Date().toISOString(), node, cpu, memoryP
 }
 function finite(value) { const n = Number(value); return Number.isFinite(n) && n >= 0 ? n : 0; }
 function clamp(value) { return Math.max(0, Math.min(100, finite(value))); }
+/** A measured value within 0–max, or null when it is missing: no reading is not the same as 0. */
+function reading(value, max = Infinity) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return null;
+  return Math.max(0, Math.min(max, Number(value)));
+}
+/** Metrics for the requested hours, averaged per node so that at most `limit` samples still cover the whole period. */
 export function listMetrics({ hours = 24, limit = 500 } = {}) {
   const cutoff = Date.now() - Math.max(1, Math.min(168, Number(hours) || 24)) * 3600000;
   const max = Math.max(1, Math.min(2000, Number(limit) || 500));
   let disk = [];
   try {
     const file = metricFile();
-    for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-2000)) {
+    for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
       try { disk.push(JSON.parse(line)); } catch { /* skip corrupt line */ }
     }
   } catch { /* no persisted samples yet */ }
   const all = [...disk, ...memoryMetrics]; const seen = new Set();
-  return all.filter(item => { const key = `${item.at}|${item.node}`; if (seen.has(key)) return false; seen.add(key); return Date.parse(item.at) >= cutoff; }).slice(-max);
+  const recent = all.filter(item => { const key = `${item.at}|${item.node}`; if (seen.has(key)) return false; seen.add(key); return Date.parse(item.at) >= cutoff; });
+  const byNode = Map.groupBy(recent.map(({ at, ...item }) => ({ time: Date.parse(at), ...item })).sort((a, b) => a.time - b.time), item => item.node);
+  return [...byNode].flatMap(([node, items]) => averageBuckets(items, Math.max(1, Math.floor(max / byNode.size)))
+    .map(({ time, ...item }) => ({ at: new Date(time).toISOString(), ...item, node })))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 function readAlertState() {
   try {
@@ -342,17 +355,16 @@ export async function sendWebhook(url, event, fetchImpl = fetch, options = {}) {
 export async function evaluateThresholdAlerts({ node, cpu, memoryPercent, cpuThreshold = 90, memoryThreshold = 90, storageMetrics = [], storageThreshold = 90, webhookUrl = '', send = sendWebhook }) {
   const state = readAlertState(); const events = [];
   const checks = [
-    { metric: 'cpu', value: clamp(cpu), threshold: clamp(cpuThreshold), target: '' },
-    { metric: 'memory', value: clamp(memoryPercent), threshold: clamp(memoryThreshold), target: '' },
+    { metric: 'cpu', value: reading(cpu, 100), threshold: clamp(cpuThreshold), target: '' },
+    { metric: 'memory', value: reading(memoryPercent, 100), threshold: clamp(memoryThreshold), target: '' },
   ];
   for (const item of Array.isArray(storageMetrics) ? storageMetrics : []) {
     const target = String(item?.target || '').trim().slice(0, 96);
-    const value = Number(item?.value);
-    if (!target || !Number.isFinite(value)) continue;
-    checks.push({ metric: 'storage', value: clamp(value), threshold: clamp(item.threshold ?? storageThreshold), target });
+    if (target) checks.push({ metric: 'storage', value: reading(item.value, 100), threshold: clamp(item.threshold ?? storageThreshold), target });
   }
   for (const check of checks) {
     const { metric, value, threshold, target } = check;
+    if (value === null) continue; // no reading: neither raise nor resolve an alert
     const key = target ? `${node}:${metric}:${target}` : `${node}:${metric}`;
     const above = value >= threshold; const wasAbove = Boolean(state[key]);
     if (above && !wasAbove) {

@@ -1290,16 +1290,18 @@ async function automationTick() {
       lastMetricsMinute = minute;
       const overview = config.demo ? demoOverview() : await getOverview();
       for (const node of overview.nodes || []) {
+        // /nodes carries the same readings when /status failed; an offline node has none, and unknown must not become 0.
         const details = node.details || {};
-        const total = Number(details.memory?.total || 0);
-        const used = Number(details.memory?.used || 0);
-        const cpu = Number(details.cpu ?? node.cpu ?? 0) * 100;
-        const memoryPercent = total > 0 ? used / total * 100 : 0;
-        recordMetric({ node: node.node, cpu, memoryPercent, memoryUsed: used, memoryTotal: total, uptime: details.uptime || 0 });
+        const cpuFraction = details.cpu ?? node.cpu ?? null;
+        const total = details.memory?.total ?? node.maxmem ?? null;
+        const used = details.memory?.used ?? node.mem ?? null;
+        const cpu = cpuFraction === null ? null : cpuFraction * 100;
+        const memoryPercent = total > 0 && used !== null ? used / total * 100 : null;
+        if (cpu !== null || memoryPercent !== null) recordMetric({ node: node.node, cpu, memoryPercent, memoryUsed: used, memoryTotal: total, uptime: details.uptime ?? node.uptime });
         const storageMetrics = (overview.resources || []).filter(item => item.type === 'storage' && (item.node || node.node) === node.node).map(item => {
           const used = Number(item.used ?? item.disk ?? 0);
           const total = Number(item.total ?? item.maxdisk ?? 0);
-          return { target: item.storage || 'unknown-storage', value: total > 0 ? used / total * 100 : 0, threshold: config.alertStorageThreshold };
+          return { target: item.storage || 'unknown-storage', value: total > 0 ? used / total * 100 : null, threshold: config.alertStorageThreshold };
         }).filter(item => item.target !== 'unknown-storage');
         await evaluateThresholdAlerts({ node: node.node, cpu, memoryPercent, storageMetrics, cpuThreshold: config.alertCpuThreshold, memoryThreshold: config.alertMemoryThreshold, storageThreshold: config.alertStorageThreshold, webhookUrl: config.webhookUrl, send: (url, ev) => sendWebhook(url, ev, fetch, { format: config.webhookFormat, telegramChatId: config.telegramChatId }) });
       }

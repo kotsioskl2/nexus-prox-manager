@@ -8,6 +8,16 @@ test('demo reflects the current 16 GB test host', () => {
   assert.equal(overview.nodes[0].details.cpus, 8);
 });
 
+test('demo VM reports no used disk space, like real Proxmox', () => {
+  const vms = demoOverview().resources.filter(item => item.type === 'qemu');
+  assert.deepEqual(vms.map(item => item.disk), [0]);
+});
+
+test('demo guests carry the template flag of real Proxmox guests', () => {
+  const guests = demoOverview().resources.filter(item => ['qemu', 'lxc'].includes(item.type));
+  assert.deepEqual(guests.map(item => item.template), [0, 0, 0, 0]);
+});
+
 test('demo does not pretend the planned 4 TB HDD is mounted', () => {
   const storage = demoOverview().resources.filter(item => item.type === 'storage');
   assert.equal(storage.length, 1);

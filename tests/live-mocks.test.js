@@ -249,8 +249,9 @@ async function stopChild(child) {
   clearTimeout(timer);
 }
 
-async function startLiveServer({ trustProxy = false, pveUrl = 'https://127.0.0.1:8006', pveCaFile = '' } = {}) {
+async function startLiveServer({ trustProxy = false, pveUrl = 'https://127.0.0.1:8006', pveCaFile = '', dataFiles = {} } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-live-srv-'));
+  for (const [name, data] of Object.entries(dataFiles)) fs.writeFileSync(path.join(dataDir, name), JSON.stringify(data));
   const port = await getFreePort();
   const passwordHash = makePasswordHash(TEST_PASSWORD);
   const env = cleanConfigEnv({
@@ -438,7 +439,7 @@ test('mock Proxmox HTTPS server integration (src/proxmox.js)', { skip: OPENSSL_S
     assert.ok(smartReq, 'Expected GET /nodes/pve1/disks/smart');
     assert.equal(smartReq.params.disk, '/dev/nvme0n1');
     assert.equal(out.inventory.disks[0].devpath, '/dev/nvme0n1');
-    assert.deepEqual(out.inventory.disks[0].smart, { health: 'PASSED', type: 'nvme' });
+    assert.deepEqual(out.inventory.disks[0].smart, { health: 'PASSED', type: 'nvme', temperature: null });
 
     // 3. getNodeMaintenance() calls /nodes/{node}/apt/history WITHOUT ?limit=8 and slices to 8 items
     const aptHistoryReq = requests.find((r) => r.pathname === '/api2/json/nodes/pve1/apt/history');
@@ -504,6 +505,97 @@ test('mock Proxmox HTTPS server integration (src/proxmox.js)', { skip: OPENSSL_S
     await closeServer(mock.server);
     fs.rmSync(tempDir, { recursive: true, force: true });
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('Proxmox 9 payloads (src/proxmox.js)', { skip: OPENSSL_SKIP }, async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-pve9-mock-'));
+  const certs = generateSelfSignedCert(OPENSSL_BIN, tempDir);
+  const GIB = 1024 ** 3;
+  // One day is 1440 one-minute rows. This host was off from minute 600 to 720 and ran at full load in minute 100.
+  const start = 1798600020;
+  const dayRows = fields => Array.from({ length: 1440 }, (_, minute) => ({ time: start + minute * 60, ...(minute >= 600 && minute < 720 ? {} : fields(minute)) }));
+  const cpu = minute => (minute === 100 ? 1.02 : minute < 600 ? 0.1 : 0.4);
+  const smart = {
+    '/dev/nvme0n1': { type: 'text', health: 'PASSED', text: '\nSMART/Health Information (NVMe Log 0x02)\nCritical Warning:                   0x00\nTemperature:                        41 Celsius\nAvailable Spare:                    100%\nTemperature Sensor 1:               52 Celsius\n' },
+    '/dev/sda': { type: 'ata', health: 'PASSED', attributes: [{ id: '190', name: 'Airflow_Temperature_Cel', raw: '36 (Min/Max 22/41)' }, { id: '194', name: 'Temperature_Celsius', raw: '38 (Min/Max 20/45)' }] },
+    '/dev/sdb': { type: 'ata', health: 'PASSED', attributes: [{ id: '  9', name: 'Power_On_Hours', raw: '21034' }, { id: '190', name: 'Airflow_Temperature_Cel', raw: '33' }] },
+    '/dev/sdc': { type: 'text', health: 'OK', text: '\nCurrent Drive Temperature:     35 C\nDrive Trip Temperature:        60 C\n' },
+    '/dev/sdd': { type: 'ata', health: 'PASSED', attributes: [{ id: '  9', name: 'Power_On_Hours', raw: '21034' }] },
+  };
+  const mock = await listenHttps({ key: certs.key, cert: certs.cert }, (req, res) => {
+    const { pathname, searchParams } = new URL(req.url || '/', 'https://127.0.0.1');
+    const day = searchParams.get('timeframe') === 'day';
+    const data = {
+      '/nodes': [{ node: 'pve3', status: 'online' }, { node: 'pve1', status: 'online' }, { node: 'pve2', status: 'offline' }],
+      '/nodes/pve1/rrddata': day ? dayRows(minute => ({ cpu: cpu(minute), maxcpu: 8, memused: 4 * GIB, memtotal: 16 * GIB })) : [],
+      '/nodes/pve1/qemu/105/rrddata': dayRows(minute => ({ cpu: cpu(minute), maxcpu: 2, mem: 1 * GIB, maxmem: 2 * GIB })),
+      '/nodes/pve1/storage/local/rrddata': dayRows(() => ({ used: 25 * GIB, total: 100 * GIB })),
+      '/nodes/pve1/disks/list': Object.keys(smart).map(devpath => ({ devpath })),
+      '/nodes/pve1/disks/smart': smart[searchParams.get('disk')],
+    }[pathname.replace('/api2/json', '')];
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: data ?? [] }));
+  });
+  try {
+    const run = await runModuleAsync(`
+      import * as pve from './src/proxmox.js';
+      const [overview, node, guest, storage, empty, inventory] = await Promise.all([
+        pve.getOverview(),
+        pve.getNodeRrd({ node: 'pve1', timeframe: 'day' }),
+        pve.getResourceRrd({ node: 'pve1', type: 'qemu', vmid: 105, timeframe: 'day' }),
+        pve.getStorageRrd({ node: 'pve1', storage: 'local', timeframe: 'day' }),
+        pve.getNodeRrd({ node: 'pve1', timeframe: 'hour' }),
+        pve.getNodeInventory('pve1'),
+      ]);
+      process.stdout.write(JSON.stringify({ overview, node, guest, storage, empty, inventory }));
+    `, cleanConfigEnv({ APP_MODE: 'live', PVE_URL: mock.url, PVE_TOKEN_ID: TEST_PVE_TOKEN_ID, PVE_TOKEN_SECRET: TEST_PVE_TOKEN_SECRET, PVE_CA_FILE: certs.certPath }));
+    assert.equal(run.status, 0, run.stderr);
+    const out = JSON.parse(run.stdout);
+
+    await t.test('the overview sorts nodes by name', () => {
+      assert.deepEqual(out.overview.nodes.map((n) => n.node), ['pve1', 'pve2', 'pve3']);
+    });
+
+    const minuteOf = (sample) => (sample.time / 1000 - start) / 60;
+    for (const [name, { samples }] of Object.entries({ node: out.node, guest: out.guest, storage: out.storage })) {
+      await t.test(`${name} history covers the whole day in at most 480 samples`, () => {
+        assert.ok(minuteOf(samples[0]) < 5, `starts at minute ${minuteOf(samples[0])}`);
+        assert.ok(minuteOf(samples.at(-1)) > 1434, `ends at minute ${minuteOf(samples.at(-1))}`);
+        assert.ok(samples.length <= 480, `${samples.length} samples`);
+        assert.ok(samples.every((sample) => minuteOf(sample) < 600 || minuteOf(sample) >= 720), 'no sample while the host was off');
+      });
+    }
+
+    await t.test('history samples are averages of their bucket', () => {
+      assert.equal(out.node.samples[0].cpuPercent, 10);
+      assert.equal(out.node.samples[0].memoryPercent, 25);
+      assert.equal(out.storage.samples[0].usagePercent, 25);
+      assert.equal(Math.max(...out.node.samples.map((sample) => sample.cpuPercent)), 40, 'minutes 99 to 101 at 10, 100 and 10 %');
+    });
+
+    await t.test('the RRD summary covers every raw sample, peak included', () => {
+      const average = (599 * 10 + 100 + 720 * 40) / 1320; // minutes at 10 %, at full load and at 40 %
+      for (const [{ summary }, memory] of [[out.node, 25], [out.guest, 50]]) {
+        assert.ok(Math.abs(summary.cpuAvgPercent - average) < 1e-6, `average ${summary.cpuAvgPercent}`);
+        assert.equal(summary.cpuPeakPercent, 100);
+        assert.equal(summary.memoryAvgPercent, memory);
+      }
+      assert.deepEqual(out.empty.summary, { cpuAvgPercent: null, cpuPeakPercent: null, memoryAvgPercent: null });
+    });
+
+    await t.test('SMART data carries the drive temperature of NVMe, SATA and SAS drives', () => {
+      assert.deepEqual(Object.fromEntries(out.inventory.disks.map((disk) => [disk.devpath, disk.smart.temperature])), {
+        '/dev/nvme0n1': 41,
+        '/dev/sda': 38,
+        '/dev/sdb': 33,
+        '/dev/sdc': 35,
+        '/dev/sdd': null,
+      });
+    });
+  } finally {
+    await closeServer(mock.server);
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
 
@@ -677,6 +769,65 @@ test('live src/server.js HTTP/WS integration (TRUST_PROXY=false)', { skip: OPENS
     assert.equal(blocked.status, 429);
     assert.match(String(blocked.headers['retry-after'] || ''), /^\d+$/);
     assert.ok(Number(blocked.headers['retry-after']) >= 1);
+  } finally {
+    if (srv) await srv.stop();
+    await closeServer(pveMock.server);
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('live src/server.js automation tick with missing readings', { skip: OPENSSL_SKIP }, async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-srv-cert-c-'));
+  const certs = generateSelfSignedCert(OPENSSL_BIN, tempDir);
+  const GIB = 1024 ** 3;
+  const pveMock = await listenHttps({ key: certs.key, cert: certs.cert }, (req, res) => {
+    const route = new URL(req.url || '/', 'https://127.0.0.1').pathname.replace('/api2/json', '');
+    const data = {
+      // pve1 refuses /status, pve2 is offline and pve3 answers everything.
+      '/nodes': [
+        { node: 'pve1', status: 'online', cpu: 0.375, maxcpu: 8, mem: 15 * GIB, maxmem: 16 * GIB, uptime: 3600 },
+        { node: 'pve2', status: 'offline' },
+        { node: 'pve3', status: 'online', cpu: 0.97, maxcpu: 8, mem: 4 * GIB, maxmem: 16 * GIB, uptime: 7200 },
+      ],
+      '/nodes/pve3/status': { cpu: 0.97, memory: { used: 4 * GIB, total: 16 * GIB }, uptime: 7200 },
+      '/cluster/resources': [
+        { id: 'storage/pve1/nas', type: 'storage', storage: 'nas', node: 'pve1', status: 'unknown' },
+        { id: 'storage/pve1/local', type: 'storage', storage: 'local', node: 'pve1', status: 'available', disk: 10 * GIB, maxdisk: 100 * GIB },
+      ],
+    }[route];
+    res.writeHead(data ? 200 : 403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: data ?? null }));
+  });
+  const active = [['pve1', 'memory'], ['pve1', 'storage', 'nas'], ['pve1', 'storage', 'local'], ['pve2', 'cpu'], ['pve2', 'memory']];
+  let srv;
+  try {
+    srv = await startLiveServer({
+      pveUrl: pveMock.url,
+      pveCaFile: certs.certPath,
+      dataFiles: {
+        'alert-state.json': Object.fromEntries(active.map((parts) => [parts.join(':'), true])),
+        'alerts.json': active.map(([node, metric, target]) => ({ id: [node, metric, target].filter(Boolean).join(':'), type: 'threshold-exceeded', node, metric, ...(target ? { target } : {}), value: 95, threshold: 90, at: '2026-12-30T12:00:00.000Z', resolvedAt: null })),
+      },
+    });
+    const read = (name) => fs.readFileSync(path.join(srv.dataDir, name), 'utf8');
+    // The tick handles pve3 last, so its new CPU alert marks the end of the first tick.
+    const deadline = Date.now() + 10000;
+    let alerts = [];
+    while (!alerts.some((alert) => alert.node === 'pve3')) {
+      assert.ok(Date.now() < deadline, `No pve3 alert: ${srv.getLogs()}`);
+      await new Promise((r) => setTimeout(r, 50));
+      alerts = JSON.parse(read('alerts.json'));
+    }
+    await t.test('metrics fall back to the /nodes values and leave out offline nodes', () => {
+      const metrics = read('metrics.jsonl').trim().split('\n').map((line) => JSON.parse(line));
+      assert.deepEqual(metrics.map(({ node, cpu, memoryPercent, uptime }) => ({ node, cpu, memoryPercent, uptime })), [
+        { node: 'pve1', cpu: 37.5, memoryPercent: 93.75, uptime: 3600 },
+        { node: 'pve3', cpu: 97, memoryPercent: 25, uptime: 7200 },
+      ]);
+    });
+    await t.test('only an alert with a real reading below its threshold is resolved', () => {
+      assert.deepEqual(alerts.filter((alert) => alert.resolvedAt).map((alert) => alert.id), ['pve1:storage:local']);
+    });
   } finally {
     if (srv) await srv.stop();
     await closeServer(pveMock.server);

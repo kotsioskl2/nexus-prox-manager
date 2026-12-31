@@ -122,6 +122,55 @@ test('metrics are persisted and returned within the requested time window', () =
 });
 
 
+test('an unknown memory reading is stored as null instead of 0', () => {
+  const sample = automation.recordMetric({ node: 'no-memory', cpu: 12, memoryPercent: null, memoryUsed: null, memoryTotal: null, uptime: 60 });
+  assert.equal(sample.cpu, 12);
+  assert.equal(sample.memoryPercent, null);
+  assert.equal(automation.listMetrics().find(item => item.node === 'no-memory').memoryPercent, null);
+});
+
+const metricLine = (node, at, cpu) => JSON.stringify({ at: new Date(at).toISOString(), node, cpu, memoryPercent: 40.12345678901234, memoryUsed: 6871947673, memoryTotal: 17179869184, uptime: 777600 });
+
+test('metric history covers the requested hours for each node within the sample limit', () => {
+  const now = Date.now();
+  const lines = Array.from({ length: 1440 }, (_, index) => now - (1440 - index) * 60_000)
+    .flatMap(at => [metricLine('day-a', at, 10), metricLine('day-b', at, at < now - 12 * 3_600_000 ? 30 : 60)]);
+  fs.writeFileSync(path.join(temp, 'metrics.jsonl'), `${lines.join('\n')}\n`);
+  const metrics = automation.listMetrics({ hours: 24, limit: 500 });
+  assert.ok(metrics.length <= 500);
+  for (const node of ['day-a', 'day-b']) {
+    const times = metrics.filter(item => item.node === node).map(item => Date.parse(item.at));
+    assert.ok(times[0] < now - 23.5 * 3_600_000, `${node} starts at the beginning of the period`);
+    assert.ok(times.at(-1) > now - 0.5 * 3_600_000, `${node} runs up to now`);
+  }
+  assert.ok(metrics.filter(item => item.node === 'day-a').every(item => item.cpu === 10), 'nodes are averaged separately');
+  assert.equal(metrics.find(item => item.node === 'day-b').cpu, 30);
+  assert.equal(metrics.findLast(item => item.node === 'day-b').cpu, 60);
+});
+
+test('trimming the metric file keeps at least a day of samples for five nodes', () => {
+  const now = Date.now();
+  const nodes = ['trim-a', 'trim-b', 'trim-c', 'trim-d', 'trim-e'];
+  const lines = Array.from({ length: 2880 }, (_, index) => now - (2880 - index) * 60_000).flatMap(at => nodes.map(node => metricLine(node, at, 18.123456789012345)));
+  const file = path.join(temp, 'metrics.jsonl');
+  fs.writeFileSync(file, `${lines.join('\n')}\n`);
+  automation.recordMetric({ node: 'trim-a', cpu: 20, memoryPercent: 40, memoryUsed: 400, memoryTotal: 1000, uptime: 60 });
+  const kept = fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(kept.length < lines.length, 'the oversized file is trimmed');
+  for (const node of nodes) assert.ok(Date.parse(kept.find(item => item.node === node).at) <= now - 24 * 3_600_000, `${node} keeps 24 h`);
+});
+
+test('a missing reading neither raises nor resolves an alert', async () => {
+  const node = `missing-${process.pid}`;
+  const above = { node, cpu: 96, memoryPercent: 97, storageMetrics: [{ target: 'nas', value: 95 }] };
+  assert.equal((await automation.evaluateThresholdAlerts(above)).length, 3);
+  await automation.evaluateThresholdAlerts({ node, cpu: null, memoryPercent: undefined, storageMetrics: [{ target: 'nas', value: null }] });
+  const alerts = automation.listAlerts().filter(alert => alert.node === node);
+  assert.deepEqual(alerts.map(alert => alert.resolvedAt), [null, null, null]);
+  assert.equal((await automation.evaluateThresholdAlerts(above)).length, 0, 'an alert that never ended is not raised twice');
+});
+
+
 test('storage threshold alerts are isolated per pool and resolve automatically', async () => {
   const node = `storage-${process.pid}`;
   const metrics = [{ target: 'local-lvm', value: 94, threshold: 90 }, { target: 'local', value: 42, threshold: 90 }];

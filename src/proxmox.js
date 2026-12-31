@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import { URLSearchParams } from 'node:url';
 import { config } from './config.js';
+import { averageBuckets, mean } from './samples.js';
 
 const MAX_PVE_RESPONSE_BYTES = 10 * 1024 * 1024;
 const finiteOrNull = (v) => (v === null || v === undefined || v === '') ? null : (Number.isFinite(Number(v)) ? Number(v) : null);
@@ -105,6 +106,8 @@ export async function getOverview() {
       return { ...node, details: null, statusError: error.message };
     }
   }));
+  // Proxmox returns nodes in a random order on every request.
+  nodeDetails.sort((a, b) => String(a.node).localeCompare(String(b.node)));
   const tasksByNode = await Promise.all(nodeDetails.map(async (node) => {
     try {
       const tasks = await pveRequest(`/nodes/${safeNodeName(node.node)}/tasks?limit=8&source=all&start=0`);
@@ -207,23 +210,24 @@ export async function getClusterHealth() {
 }
 
 const RRD_TIMEFRAMES = new Set(['hour', 'day', 'week', 'month', 'year']);
+const MAX_RRD_POINTS = 480;
 const finiteMetric = value => {
   if (value === null || value === undefined || value === '') return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
 };
 
-/** Convert Proxmox RRD rows into a small, stable shape for the dashboard. */
+/** Convert Proxmox RRD rows into a small, stable shape. Nodes report memused/memtotal, guests mem/maxmem; CPU is always a fraction. */
 export function normalizeNodeRrd(rows) {
   if (!Array.isArray(rows)) return [];
   return rows.map(row => {
     const time = finiteMetric(row?.time);
     const cpu = finiteMetric(row?.cpu);
-    const memoryUsed = finiteMetric(row?.mem);
-    const memoryTotal = finiteMetric(row?.maxmem);
+    const memoryUsed = finiteMetric(row?.memused ?? row?.mem);
+    const memoryTotal = finiteMetric(row?.memtotal ?? row?.maxmem);
     return {
       time: time === null ? null : Math.round(time * 1000),
-      cpuPercent: cpu === null ? null : Math.max(0, Math.min(100, cpu <= 1 ? cpu * 100 : cpu)),
+      cpuPercent: cpu === null ? null : Math.max(0, Math.min(100, cpu * 100)),
       memoryPercent: memoryTotal > 0 && memoryUsed !== null ? Math.max(0, Math.min(100, memoryUsed / memoryTotal * 100)) : null,
       networkIn: finiteMetric(row?.netin),
       networkOut: finiteMetric(row?.netout),
@@ -231,14 +235,25 @@ export function normalizeNodeRrd(rows) {
   }).filter(point => point.time !== null && (point.cpuPercent !== null || point.memoryPercent !== null)).sort((a, b) => a.time - b.time);
 }
 
+/** Averages and peak of every sample Proxmox returned, before the history is thinned for the chart. */
+function summarizeRrd(samples) {
+  const cpu = samples.map(sample => sample.cpuPercent).filter(value => value !== null);
+  return {
+    cpuAvgPercent: mean(cpu),
+    cpuPeakPercent: cpu.length ? Math.max(...cpu) : null,
+    memoryAvgPercent: mean(samples.map(sample => sample.memoryPercent)),
+  };
+}
+
 export async function getNodeRrd({ node, timeframe = 'hour' }) {
   const safeNode = safeNodeName(node);
   if (!RRD_TIMEFRAMES.has(timeframe)) throw new Error('Unsupported RRD timeframe. Choose hour, day, week, month or year.');
-  const rows = await pveRequest(`/nodes/${safeNode}/rrddata?timeframe=${timeframe}&cf=AVERAGE`);
+  const samples = normalizeNodeRrd(await pveRequest(`/nodes/${safeNode}/rrddata?timeframe=${timeframe}&cf=AVERAGE`));
   return {
     node,
     timeframe,
-    samples: normalizeNodeRrd(rows).slice(-600),
+    samples: averageBuckets(samples, MAX_RRD_POINTS),
+    summary: summarizeRrd(samples),
     fetchedAt: new Date().toISOString(),
   };
 }
@@ -327,8 +342,8 @@ export async function getResourceRrd({ node, type, vmid, timeframe = 'hour' }) {
   const safeType = safeResourceType(type);
   const safeId = safeVmid(vmid);
   if (!RRD_TIMEFRAMES.has(timeframe)) throw new Error('Unsupported RRD timeframe. Choose hour, day, week, month or year.');
-  const rows = await pveRequest(`/nodes/${safeNode}/${safeType}/${safeId}/rrddata?timeframe=${timeframe}&cf=AVERAGE`);
-  return { node, type: safeType, vmid: safeId, timeframe, samples: normalizeNodeRrd(rows).slice(-600), fetchedAt: new Date().toISOString() };
+  const samples = normalizeNodeRrd(await pveRequest(`/nodes/${safeNode}/${safeType}/${safeId}/rrddata?timeframe=${timeframe}&cf=AVERAGE`));
+  return { node, type: safeType, vmid: safeId, timeframe, samples: averageBuckets(samples, MAX_RRD_POINTS), summary: summarizeRrd(samples), fetchedAt: new Date().toISOString() };
 }
 
 /** Normalize Proxmox storage RRD data; all capacity values are bytes. */
@@ -347,7 +362,7 @@ export function normalizeStorageRrd(rows) {
       free: Math.max(0, total - safeUsed),
       usagePercent: Math.max(0, Math.min(100, safeUsed / total * 100)),
     };
-  }).filter(Boolean).sort((a, b) => a.time - b.time).slice(-600);
+  }).filter(Boolean).sort((a, b) => a.time - b.time);
 }
 
 export async function getStorageRrd({ node, storage, timeframe = 'day' }) {
@@ -355,7 +370,7 @@ export async function getStorageRrd({ node, storage, timeframe = 'day' }) {
   if (typeof storage !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(storage)) throw new Error('Invalid storage identifier.');
   if (!RRD_TIMEFRAMES.has(timeframe)) throw new Error('Unsupported RRD timeframe. Choose hour, day, week, month or year.');
   const rows = await pveRequest(`/nodes/${safeNode}/storage/${encodeURIComponent(storage)}/rrddata?timeframe=${timeframe}&cf=AVERAGE`);
-  return { node, storage, timeframe, samples: normalizeStorageRrd(rows), fetchedAt: new Date().toISOString() };
+  return { node, storage, timeframe, samples: averageBuckets(normalizeStorageRrd(rows), MAX_RRD_POINTS), fetchedAt: new Date().toISOString() };
 }
 
 /** Normalize host interface data into a stable, read-only network inventory. */
@@ -446,10 +461,13 @@ export async function getNodeSdnInventory(node) {
   }, node);
 }
 
+/** Proxmox capitalizes APT fields (Package, OldVersion, Enabled, URIs), so read them in lower case. */
+const lowerCaseKeys = item => Object.fromEntries(Object.entries(item || {}).map(([key, value]) => [key.toLowerCase(), value]));
+
 /** Normalize read-only package, repository and APT transaction information. */
 export function normalizeAptMaintenance({ updates, repositories, history, errors = {} }, node) {
   const files = Array.isArray(repositories?.files) ? repositories.files : [];
-  const normalizedRepositories = files.flatMap(file => (Array.isArray(file.repositories) ? file.repositories : []).map(repo => ({
+  const normalizedRepositories = files.flatMap(file => (Array.isArray(file.repositories) ? file.repositories : []).map(lowerCaseKeys).map(repo => ({
     path: String(file.path || ''),
     enabled: repo.enabled === true || repo.enabled === 1 || repo.enabled === '1',
     types: Array.isArray(repo.types) ? repo.types.map(String) : [],
@@ -460,10 +478,10 @@ export function normalizeAptMaintenance({ updates, repositories, history, errors
   })));
   return {
     node,
-    updates: (Array.isArray(updates) ? updates : []).map(item => ({
+    updates: (Array.isArray(updates) ? updates : []).map(lowerCaseKeys).map(item => ({
       package: String(item.package || item.name || 'Unknown package'),
       title: String(item.title || ''),
-      currentVersion: String(item['old-version'] || item.old_version || ''),
+      currentVersion: String(item.oldversion || item['old-version'] || item.old_version || ''),
       availableVersion: String(item.version || ''),
       section: String(item.section || ''),
       priority: String(item.priority || ''),
@@ -667,11 +685,20 @@ export async function runNodeBackup({ node, vmid, storage, mode = 'snapshot', co
   return { task: data, accepted: true };
 }
 
+/** Drive temperature in °C: ATA attribute 194 (else 190), or the "Temperature:" line of NVMe and SAS drives. */
+function smartTemperature(smart) {
+  const attributes = Array.isArray(smart?.attributes) ? smart.attributes : [];
+  const readings = [194, 190].map(id => attributes.find(item => Number(item?.id) === id)?.raw);
+  readings.push(String(smart?.text || '').match(/^\s*(?:Current Drive )?Temperature:\s*(\d+)/mi)?.[1]);
+  // A raw value can hold more than the temperature, such as "38 (Min/Max 20/45)".
+  return readings.map(raw => Number.parseInt(raw, 10)).find(value => value > 0 && value < 130) ?? null;
+}
+
 export async function getDiskSmart({ node, disk }) {
   const safeNode = safeNodeName(node);
   if (typeof disk !== 'string' || !/^\/dev\/[a-zA-Z0-9._/-]{1,120}$/.test(disk) || disk.includes('..')) throw new Error('Invalid disk device path.');
   const data = await pveRequest(`/nodes/${safeNode}/disks/smart?disk=${encodeURIComponent(disk)}`);
-  return data || {};
+  return { ...data, temperature: smartTemperature(data) };
 }
 
 export async function rollbackResourceSnapshot({ node, type, vmid, snapshot, confirmation }) {
@@ -931,7 +958,7 @@ export function normalizeProvisioningCapacity(status, resources, node) {
   const memoryTotalBytes = numberOrNull(status?.memory?.total);
   const memoryUsedBytes = numberOrNull(status?.memory?.used);
   const guests = (Array.isArray(resources) ? resources : []).filter(item =>
-    item && item.node === node && ['qemu', 'lxc'].includes(item.type),
+    item && item.node === node && ['qemu', 'lxc'].includes(item.type) && !Number(item.template), // a template never runs
   );
   const allocatedVcpu = guests.reduce((sum, item) => sum + (numberOrNull(item.maxcpu) || 0), 0);
   const allocatedMemoryBytes = guests.reduce((sum, item) => sum + (numberOrNull(item.maxmem) || 0), 0);
