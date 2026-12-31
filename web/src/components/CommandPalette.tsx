@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
   Grid2x2,
   Clock,
+  Terminal,
 } from 'lucide-react';
 import { cn } from '../lib/format';
 import type { Bookmark, DockerContainer, OpsTab, ProxmoxResource, ViewId } from '../types';
@@ -43,7 +44,7 @@ export function CommandPalette({
   dockerContainers: DockerContainer[];
   bookmarks: Bookmark[];
   onNavigate: (view: ViewId) => void;
-  onOpenGuest: (guest: ProxmoxResource) => void;
+  onOpenGuest: (guest: ProxmoxResource, tab?: 'summary' | 'perf' | 'console' | 'snapshots') => void;
   onOpenOps: (tab: OpsTab) => void;
   onRefresh: () => void;
 }) {
@@ -80,7 +81,17 @@ export function CommandPalette({
         label: r.name || `${r.type.toUpperCase()} ${r.vmid}`,
         hint: `${r.type.toUpperCase()} ${r.vmid} · ${r.status || 'unknown'}`,
         icon: <Server className="w-4 h-4" />,
-        run: () => onOpenGuest(r),
+        run: () => onOpenGuest(r, 'summary'),
+      }));
+    const shells: PaletteItem[] = resources
+      .filter((r) => (r.type === 'qemu' || r.type === 'lxc') && r.status === 'running')
+      .map((r) => ({
+        id: `sh-${r.type}-${r.vmid}`,
+        group: 'Shell & Console',
+        label: `${r.type === 'lxc' ? 'Shell' : 'Console'}: ${r.name || r.vmid}`,
+        hint: `${r.type.toUpperCase()} ${r.vmid}`,
+        icon: <Terminal className="w-4 h-4" />,
+        run: () => onOpenGuest(r, 'console'),
       }));
     const containers: PaletteItem[] = dockerContainers.slice(0, 20).map((c) => ({
       id: `d-${c.id}`,
@@ -98,7 +109,7 @@ export function CommandPalette({
       icon: <Grid2x2 className="w-4 h-4" />,
       run: () => window.open(b.url, '_blank', 'noopener,noreferrer'),
     }));
-    const all = [...base, ...guests, ...containers, ...links];
+    const all = [...base, ...shells, ...guests, ...containers, ...links];
     const q = query.trim().toLowerCase();
     if (!q) return all;
     return all.filter(

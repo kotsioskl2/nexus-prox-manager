@@ -12,6 +12,7 @@ import {
   Server,
   ShieldCheck,
   Sparkles,
+  Terminal,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { cn, formatBytes, formatClock, formatDuration, formatTimeAgo, isRunning, pct } from '../lib/format';
@@ -50,7 +51,7 @@ export function OverviewView({
   lastUpdated: number | null;
   onNavigate: (view: ViewId) => void;
   onOpenOps: (tab: OpsTab) => void;
-  onOpenGuest: (guest: ProxmoxResource) => void;
+  onOpenGuest: (guest: ProxmoxResource, tab?: 'summary' | 'perf' | 'console' | 'snapshots') => void;
 }) {
   const nodes = overview?.nodes || [];
   const primaryNode = nodes[0];
@@ -376,26 +377,41 @@ export function OverviewView({
                 const gCpu = Math.min(100, Math.round(Number(g.cpu || 0) * 100));
                 const gRam = pct(g.mem, g.maxmem);
                 return (
-                  <button
+                  <div
                     key={g.id}
-                    type="button"
-                    onClick={() => onOpenGuest(g)}
-                    className="p-3.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] hover:border-cyan-400/35 text-left transition-all cursor-pointer"
+                    className="p-3.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] hover:border-cyan-400/35 transition-all"
                   >
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Server className={cn('w-4 h-4 shrink-0', running ? 'text-cyan-300' : 'text-[var(--text-soft)]')} />
-                        <span className="text-sm font-semibold text-[var(--text)] truncate">
-                          {g.name || `${g.type.toUpperCase()} ${g.vmid}`}
-                        </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenGuest(g, 'summary')}
+                      className="w-full text-left cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Server className={cn('w-4 h-4 shrink-0', running ? 'text-cyan-300' : 'text-[var(--text-soft)]')} />
+                          <span className="text-sm font-semibold text-[var(--text)] truncate">
+                            {g.name || `${g.type.toUpperCase()} ${g.vmid}`}
+                          </span>
+                        </div>
+                        <Badge tone={running ? 'green' : 'slate'}>{running ? 'Running' : g.status || 'Stopped'}</Badge>
                       </div>
-                      <Badge tone={running ? 'green' : 'slate'}>{running ? 'Running' : g.status || 'Stopped'}</Badge>
-                    </div>
-                    <div className="text-[11px] font-mono text-[var(--text-soft)] mb-2.5">
-                      {g.type.toUpperCase()} {g.vmid} · {g.node} · CPU {gCpu}% · RAM {Math.round(gRam)}%
-                    </div>
-                    <Meter value={gRam} tone={running ? 'cyan' : 'slate'} />
-                  </button>
+                      <div className="text-[11px] font-mono text-[var(--text-soft)] mb-2.5">
+                        {g.type.toUpperCase()} {g.vmid} · {g.node} · CPU {gCpu}% · RAM {Math.round(gRam)}%
+                      </div>
+                      <Meter value={gRam} tone={running ? 'cyan' : 'slate'} />
+                    </button>
+                    {running && (
+                      <div className="flex justify-end mt-2.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenGuest(g, 'console')}
+                          className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-lg border border-cyan-400/25 bg-cyan-400/10 text-cyan-300 hover:bg-cyan-400/20 cursor-pointer"
+                        >
+                          <Terminal className="w-3 h-3" /> {g.type === 'lxc' ? 'Open Shell' : 'Open Console'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>

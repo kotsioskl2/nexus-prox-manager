@@ -22,6 +22,7 @@ export function ComputeView({
   status,
   overview,
   selectedGuest,
+  selectedGuestTab = 'summary',
   onSelectGuest,
   onRefresh,
   toast,
@@ -30,7 +31,8 @@ export function ComputeView({
   status: StatusResponse | null;
   overview: OverviewResponse | null;
   selectedGuest: ProxmoxResource | null;
-  onSelectGuest: (guest: ProxmoxResource | null) => void;
+  selectedGuestTab?: 'summary' | 'perf' | 'console' | 'snapshots';
+  onSelectGuest: (guest: ProxmoxResource | null, tab?: 'summary' | 'perf' | 'console' | 'snapshots') => void;
   onRefresh: () => void;
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
@@ -202,8 +204,13 @@ export function ComputeView({
                       <Play className="w-3.5 h-3.5" /> Start
                     </Button>
                   )}
-                  <Button size="sm" variant="ghost" onClick={() => onSelectGuest(g)} title="Open details & console">
-                    <Terminal className="w-4 h-4" /> Details
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => onSelectGuest(g, 'console')}
+                    title={g.type === 'lxc' ? 'Open interactive LXC shell' : 'Open VM console'}
+                  >
+                    <Terminal className="w-4 h-4 text-cyan-300" /> {g.type === 'lxc' ? 'Shell' : 'Console'}
                   </Button>
                 </div>
               </Card>
@@ -221,6 +228,7 @@ export function ComputeView({
       {/* Guest Detail Drawer */}
       <GuestDetailDrawer
         guest={selectedGuest}
+        initialTab={selectedGuestTab}
         snapshotRollbackEnabled={Boolean(status?.snapshotRollbackEnabled)}
         onClose={() => onSelectGuest(null)}
         onRefresh={onRefresh}
@@ -246,6 +254,7 @@ export function ComputeView({
 
 function GuestDetailDrawer({
   guest,
+  initialTab = 'summary',
   snapshotRollbackEnabled,
   onClose,
   onRefresh,
@@ -253,13 +262,14 @@ function GuestDetailDrawer({
   confirm,
 }: {
   guest: ProxmoxResource | null;
+  initialTab?: 'summary' | 'perf' | 'console' | 'snapshots';
   snapshotRollbackEnabled: boolean;
   onClose: () => void;
   onRefresh: () => void;
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
 }) {
-  const [tab, setTab] = useState<'summary' | 'perf' | 'console' | 'snapshots'>('summary');
+  const [tab, setTab] = useState<'summary' | 'perf' | 'console' | 'snapshots'>(initialTab);
   const [detail, setDetail] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [rrdTf, setRrdTf] = useState('hour');
@@ -271,14 +281,14 @@ function GuestDetailDrawer({
 
   useEffect(() => {
     if (!guest) return;
-    setTab('summary');
+    setTab(initialTab);
     setLoading(true);
     setDetail(null);
     api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/details`)
       .then((res) => setDetail(res))
       .catch((err) => toast(err.message, 'error'))
       .finally(() => setLoading(false));
-  }, [guest]);
+  }, [guest, initialTab]);
 
   useEffect(() => {
     if (!guest || tab !== 'perf') return;

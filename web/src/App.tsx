@@ -68,6 +68,7 @@ export default function App() {
   const [view, setView] = useState<ViewId>(initialView);
   const [opsTab, setOpsTab] = useState<OpsTab>('backups');
   const [selectedGuest, setSelectedGuest] = useState<ProxmoxResource | null>(null);
+  const [selectedGuestTab, setSelectedGuestTab] = useState<'summary' | 'perf' | 'console' | 'snapshots'>('summary');
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -226,7 +227,8 @@ export default function App() {
   );
 
   const openGuest = useCallback(
-    (guest: ProxmoxResource) => {
+    (guest: ProxmoxResource, tab: 'summary' | 'perf' | 'console' | 'snapshots' = 'summary') => {
+      setSelectedGuestTab(tab);
       setSelectedGuest(guest);
       navigate('compute');
     },
@@ -312,7 +314,11 @@ export default function App() {
             status={status}
             overview={overview}
             selectedGuest={selectedGuest}
-            onSelectGuest={setSelectedGuest}
+            selectedGuestTab={selectedGuestTab}
+            onSelectGuest={(guest, tab = 'summary') => {
+              setSelectedGuestTab(tab);
+              setSelectedGuest(guest);
+            }}
             onRefresh={() => refreshData(true)}
             toast={toast}
             confirm={confirm}

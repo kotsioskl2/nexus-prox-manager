@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff, Lock } from 'lucide-react';
 import { api } from '../lib/api';
 import { Button } from './ui';
 
@@ -146,11 +146,6 @@ export function LoginView({
             {busy ? 'Signing in…' : 'Sign in'}
             {!busy && <ArrowRight className="w-4 h-4" />}
           </Button>
-        </div>
-
-        <div className="flex items-center gap-2 mt-6 pt-4 border-t border-[var(--border)] text-[11px] text-[var(--text-soft)]">
-          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-          Your Proxmox API token stays backend-only and is never entered here.
         </div>
       </form>
     </div>
