@@ -3,7 +3,7 @@ import { Bell, Calendar, Check, CheckCircle2, Clock, Moon, Pause, Play, Trash2, 
 import { api } from '../../lib/api';
 import { cn, formatDateTime, formatDays, isTemplate, taskTone, type TaskTone } from '../../lib/format';
 import { Badge, Button, Card, CardHeader, EmptyState, Field } from '../../components/ui';
-import type { AutomationPolicy, AutomationResponse, ConfirmOptions, ProxmoxResource, StatusResponse } from '../../types';
+import type { AutomationPolicy, AutomationResponse, ConfirmOptions, MaintenanceWindow, ProxmoxResource, StatusResponse } from '../../types';
 
 const DAY_LABELS = [
   { d: 1, label: 'Mon' },
@@ -28,12 +28,13 @@ function clockIn(timeZone?: string): string {
 
 /** "accepted" only means Proxmox queued the backup, so ask Proxmox how that task really ended. */
 function LastRun({ policy, refreshKey }: { policy: AutomationPolicy; refreshKey: number }) {
-  const { node, lastTask, lastResult, lastRunAt } = policy;
-  const [outcome, setOutcome] = useState('');
+  const { node, lastTask, lastResult, lastRunAt, lastOutcome } = policy;
+  const [answer, setAnswer] = useState('');
+  const outcome = lastOutcome || answer;
 
   useEffect(() => {
-    setOutcome('');
-    if (lastResult !== 'accepted' || !lastTask) return;
+    setAnswer('');
+    if (lastResult !== 'accepted' || !lastTask || lastOutcome) return;
     let cancelled = false;
     let timer: number | undefined;
     const check = () => {
@@ -41,11 +42,11 @@ function LastRun({ policy, refreshKey }: { policy: AutomationPolicy; refreshKey:
         .then((res) => {
           if (cancelled) return;
           const running = res.status?.status === 'running';
-          setOutcome(running ? 'running' : String(res.status?.exitstatus || 'unknown'));
+          setAnswer(running ? 'running' : String(res.status?.exitstatus || 'unknown'));
           if (running) timer = window.setTimeout(check, 10000);
         })
         .catch(() => {
-          if (!cancelled) setOutcome('unknown');
+          if (!cancelled) setAnswer('unknown');
         });
     };
     check();
@@ -53,7 +54,7 @@ function LastRun({ policy, refreshKey }: { policy: AutomationPolicy; refreshKey:
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [node, lastTask, lastResult, refreshKey]);
+  }, [node, lastTask, lastResult, lastOutcome, refreshKey]);
 
   if (!lastResult) return null;
   let tone: 'slate' | TaskTone = 'slate';
@@ -87,6 +88,13 @@ function LastRun({ policy, refreshKey }: { policy: AutomationPolicy; refreshKey:
       </span>
     </div>
   );
+}
+
+/** A window keeps the status "scheduled" until someone ticks it off, even long after its time. */
+function windowState({ status, startAt, durationMinutes }: MaintenanceWindow): string {
+  const sinceStart = Date.now() - Date.parse(startAt);
+  if (status !== 'scheduled' || !(sinceStart >= 0)) return status;
+  return sinceStart < durationMinutes * 60_000 ? 'now' : 'ended';
 }
 
 export function AutomationTab({
@@ -504,7 +512,7 @@ export function AutomationTab({
                   <div className="text-[var(--text-soft)]">{formatDateTime(w.startAt)} · {w.durationMinutes}m</div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
-                  <Badge tone={w.status === 'completed' ? 'green' : w.status === 'cancelled' ? 'slate' : 'cyan'}>{w.status}</Badge>
+                  <Badge tone={w.status === 'completed' ? 'green' : ['cancelled', 'ended'].includes(windowState(w)) ? 'slate' : 'cyan'}>{windowState(w)}</Badge>
                   {w.status === 'scheduled' && (
                     <>
                       <button type="button" onClick={() => updateWindow(w.id, 'completed')} title="Mark completed" className="p-1.5 rounded-lg hover:bg-slate-500/15 text-emerald-300 cursor-pointer"><CheckCircle2 className="w-3.5 h-3.5" /></button>

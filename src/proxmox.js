@@ -62,7 +62,8 @@ function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders =
         try { parsed = raw ? JSON.parse(raw) : {}; }
         catch { return reject(new Error(`Proxmox returned non-JSON data (HTTP ${response.statusCode}).`)); }
         if ((response.statusCode || 500) < 200 || (response.statusCode || 500) >= 300) {
-          const detail = parsed?.errors ? JSON.stringify(parsed.errors) : (parsed?.message || `HTTP ${response.statusCode}`);
+          // Some Proxmox versions give the reason ("Permission check failed (…)") only in the HTTP status line.
+          const detail = parsed?.errors ? JSON.stringify(parsed.errors) : (parsed?.message || `HTTP ${response.statusCode} ${response.statusMessage || ''}`.trim());
           return reject(new Error(`Proxmox API error: ${detail}`));
         }
         resolve(includeEnvelope ? parsed : parsed.data);
@@ -670,12 +671,19 @@ export async function createResourceSnapshot({ node, type, vmid, name, descripti
 
 const TASK_LOG_LINES = 200;
 
-export async function getTaskDetails({ node, upid }) {
+function taskPath({ node, upid }) {
   const safeNode = safeNodeName(node);
   if (typeof upid !== 'string' || !/^UPID:[A-Za-z0-9+:.!_@-]{8,512}$/.test(upid)) throw new Error('Invalid task identifier.');
-  const encoded = encodeURIComponent(upid);
-  const readLog = start => pveRequest(`/nodes/${safeNode}/tasks/${encoded}/log?start=${start}&limit=${TASK_LOG_LINES}`, { includeEnvelope: true });
-  const [status, head] = await Promise.all([pveRequest(`/nodes/${safeNode}/tasks/${encoded}/status`), readLog(0)]);
+  return `/nodes/${safeNode}/tasks/${encodeURIComponent(upid)}`;
+}
+
+export async function getTaskStatus(task) {
+  return pveRequest(`${taskPath(task)}/status`);
+}
+
+export async function getTaskDetails(task) {
+  const readLog = start => pveRequest(`${taskPath(task)}/log?start=${start}&limit=${TASK_LOG_LINES}`, { includeEnvelope: true });
+  const [status, head] = await Promise.all([getTaskStatus(task), readLog(0)]);
   // The end of a log says how the task went, so a long log loses its start instead.
   const skipped = Math.max(0, Number(head.total || 0) - TASK_LOG_LINES);
   const { data } = skipped ? await readLog(skipped) : head;

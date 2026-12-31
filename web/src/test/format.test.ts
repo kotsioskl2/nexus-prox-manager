@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { withGaps } from '../lib/format';
+import { formatDateTime, withGaps } from '../lib/format';
 
 const MINUTE = 60_000;
 const at = (...minutes: number[]) => minutes.map((m) => ({ time: m * MINUTE, cpu: 5 }));
+
+describe('formatDateTime', () => {
+  it('names the year only when it is not this year', () => {
+    const thisYear = new Date().getFullYear();
+    expect(formatDateTime(new Date(thisYear, 0, 2, 3, 4).toISOString())).not.toContain(String(thisYear));
+    expect(formatDateTime(new Date(thisYear - 1, 11, 30, 22, 0).getTime() / 1000)).toContain(String(thisYear - 1));
+  });
+});
 
 describe('withGaps', () => {
   it('adds empty points for the time a server was off, spaced like the real ones', () => {

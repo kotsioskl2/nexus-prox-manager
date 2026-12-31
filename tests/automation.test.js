@@ -37,6 +37,79 @@ test('due scheduled backup fires once per local minute and persists its result',
   assert.equal(automation.listBackupPolicies().find(item => item.id === policy.id).lastResult, 'accepted');
 });
 
+test('a backup in the hour the clocks skip or repeat still runs, and only once', async t => {
+  const zone = process.env.TZ;
+  process.env.TZ = 'Asia/Nicosia';
+  t.after(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+  const policy = automation.createBackupPolicy({ node: 'pve', vmid: 104, storage: 'local', time: '03:30', days: [0] });
+  const startsBetween = async (from, to) => {
+    const starts = [];
+    for (let at = Date.parse(from); at < Date.parse(to); at += 30_000) {
+      const results = await automation.runDueBackupPolicies({ now: new Date(at), runBackup: async () => ({ accepted: true }) });
+      if (results.some(result => result.id === policy.id)) starts.push(new Date(at).toISOString());
+    }
+    return starts;
+  };
+  // 28 March 2027: 02:59 is followed by 04:00. 31 October 2027: 03:00 to 03:59 comes twice.
+  assert.deepEqual(await startsBetween('2027-03-27T23:00:00Z', '2027-03-28T05:00:00Z'), ['2027-03-28T01:30:00.000Z']);
+  assert.deepEqual(await startsBetween('2027-10-30T23:00:00Z', '2027-10-31T05:00:00Z'), ['2027-10-31T00:30:00.000Z']);
+  automation.deleteBackupPolicy(policy.id);
+});
+
+test('a scheduled backup that fails after it started is reported once and remembered', async () => {
+  const now = new Date(2026, 11, 30, 4, 0, 10); // Wednesday
+  const create = vmid => automation.createBackupPolicy({ node: 'pve', vmid, storage: 'nas', time: '04:00', days: [3], label: `Backup ${vmid}` });
+  const [bad, warned, slow] = [create(201), create(202), create(203)];
+  const saved = ({ id }) => automation.listBackupPolicies().find(item => item.id === id);
+  await automation.runDueBackupPolicies({ now, runBackup: async ({ vmid }) => ({ task: `UPID:pve:${vmid}:`, accepted: true }) });
+
+  const answers = { 201: { status: 'stopped', exitstatus: 'job errors' }, 202: { status: 'stopped', exitstatus: 'WARNINGS: 1' }, 203: { status: 'running' } };
+  const asked = [], events = [];
+  const check = at => automation.checkStartedBackups({
+    now: at,
+    getTaskStatus: async ({ node, upid }) => { asked.push(`${node} ${upid}`); return answers[upid.split(':')[2]] ?? Promise.reject(new Error('Timed out connecting to Proxmox.')); },
+    notify: async event => events.push(event),
+  });
+  await check(new Date(now.getTime() + 60_000));
+  assert.deepEqual([bad, warned, slow].map(policy => saved(policy).lastOutcome), ['job errors', 'WARNINGS: 1', null]);
+  assert.deepEqual(events, [{ type: 'scheduled-backup-failed', policy: 'Backup 201', node: 'pve', vmid: 201, storage: 'nas', error: 'job errors', demo: false }]);
+  assert.match(automation.formatWebhookMessage(events[0]).body, /Error: job errors/);
+
+  // Only the unfinished one is asked about again, also when Proxmox did not answer in between.
+  asked.length = 0;
+  delete answers[203];
+  await check(new Date(now.getTime() + 120_000));
+  assert.equal(saved(slow).lastOutcome, null);
+  answers[203] = { status: 'stopped', exitstatus: 'OK' };
+  await check(new Date(now.getTime() + 180_000));
+  assert.equal(saved(slow).lastOutcome, 'OK');
+  assert.deepEqual(asked, ['pve UPID:pve:203:', 'pve UPID:pve:203:']);
+  assert.equal(events.length, 1);
+
+  // The next run starts with a clean slate.
+  await automation.runDueBackupPolicies({ now: new Date(2027, 0, 6, 4, 0, 10), runBackup: async () => ({ task: 'UPID:pve:204:', accepted: true }) });
+  assert.equal(saved(bad).lastOutcome, null);
+  for (const { id } of [bad, warned, slow]) automation.deleteBackupPolicy(id);
+});
+
+test('a schedule paused or deleted while its backup starts stays that way', async () => {
+  const now = new Date(2026, 11, 30, 5, 0, 10); // Wednesday
+  const create = vmid => automation.createBackupPolicy({ node: 'pve', vmid, storage: 'nas', time: '05:00', days: [3] });
+  const [paused, deleted] = [create(301), create(302)];
+  await automation.runDueBackupPolicies({
+    now,
+    runBackup: async ({ vmid }) => {
+      if (vmid === 301) automation.updateBackupPolicy(paused.id, { enabled: false });
+      else automation.deleteBackupPolicy(deleted.id);
+      return { task: `UPID:pve:${vmid}:`, accepted: true };
+    },
+  });
+  const left = automation.listBackupPolicies();
+  assert.equal(left.some(item => item.id === deleted.id), false);
+  assert.deepEqual(left.filter(item => item.id === paused.id).map(item => [item.enabled, item.lastResult]), [[false, 'accepted']]);
+  automation.deleteBackupPolicy(paused.id);
+});
+
 test('maintenance window validation constrains node, date and duration', () => {
   const now = Date.parse('2026-12-30T10:00:00.000Z');
   const valid = { node: 'pve', label: 'Host updates', startAt: '2026-12-30T11:00:00.000Z', durationMinutes: 60, notes: 'Check backups first' };

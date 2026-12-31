@@ -51,6 +51,27 @@ describe('AutomationTab', () => {
     expect(String(fetchSpy.mock.calls[0][0])).toBe('/api/nodes/pve/tasks/UPID%3Apve%3A0001%3Avzdump%3A101%3A');
   });
 
+  it('uses the result NEXUS saved, also after Proxmox has removed the task', () => {
+    const fetchSpy = fakeApi({});
+    render(tab({ automation: { policies: [{ ...policy, lastOutcome: 'job errors' }], maintenanceWindows: [], alerts: [] } }));
+    expect(screen.getByText('Failed').className).toContain('red');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not call a maintenance window scheduled when its time has come or gone', () => {
+    const hours = (n: number) => new Date(Date.now() + n * 3_600_000).toISOString();
+    const maintenanceWindow = (label: string, startsIn: number, status = 'scheduled') => ({ id: label, node: 'pve', label, startAt: hours(startsIn), durationMinutes: 60, status });
+    render(tab({
+      automation: {
+        policies: [],
+        maintenanceWindows: [maintenanceWindow('Next', 5), maintenanceWindow('Open', -0.5), maintenanceWindow('Old', -30), maintenanceWindow('Done', -40, 'completed')],
+        alerts: [],
+      },
+    }));
+    const shown = ['Next', 'Open', 'Old', 'Done'].map((label) => within(screen.getByText(label).parentElement!.parentElement!).getByText(/^(scheduled|now|ended|completed)$/).textContent);
+    expect(shown).toEqual(['scheduled', 'now', 'ended', 'completed']);
+  });
+
   it('admits it when Proxmox does not return the result, and asks again on refresh', async () => {
     let answer: unknown = new Failure('no such task', 400);
     fakeApi({ '/tasks/': () => answer });

@@ -93,6 +93,8 @@ describe('DockerView', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Configure web' }));
     expect(await screen.findByLabelText(/Memory limit/)).toHaveValue(512);
+    expect(screen.getByLabelText(/Memory limit/).parentElement).toHaveTextContent('Docker can change this limit, but not remove it');
+    expect(screen.getByLabelText(/CPU limit/).parentElement).toHaveTextContent('0 = no limit');
     expect(screen.getByText('Not reported')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: 'UPDATE web' } });
     fireEvent.click(screen.getByRole('button', { name: 'Apply resource update' }));

@@ -178,7 +178,8 @@ export interface AutomationPolicy {
   lastRunKey?: string | null;
   lastResult?: string | null;
   lastTask?: string | null;
-  lastOutcome?: string;
+  /** How Proxmox says the backup task ended; empty while it runs. */
+  lastOutcome?: string | null;
   lastMessage?: string;
   lastRunAt?: string | null;
 }
@@ -248,6 +249,7 @@ export interface DockerContainer {
   image: string;
   state: string;
   status?: string;
+  health?: string | null;
   composeProject?: string;
   ports?: { privatePort?: number; publicPort?: number; type?: string; ip?: string; display?: string }[] | string[];
 }

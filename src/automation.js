@@ -391,30 +391,54 @@ export async function evaluateThresholdAlerts({ node, cpu, memoryPercent, cpuThr
   writeAlertState(state); return events;
 }
 
+/** When a policy runs on the day of `now`. In spring the clocks skip an hour: a time in it moves forward with them instead of never coming. */
+function scheduledFor(policy, now) {
+  const [hours, minutes] = policy.time.split(':').map(Number);
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes);
+}
+/** Reads the file again before saving, so a change made on the page while Proxmox was answering is kept. */
+function recordRun(id, run) {
+  const items = readPolicies(); const policy = items.find(item => item.id === id);
+  if (policy) { Object.assign(policy, run); writePolicies(items); }
+}
+
 export async function runDueBackupPolicies({ now = new Date(), runBackup, demo = false, notify = async () => {} } = {}) {
-  const items = readPolicies(); const day = now.getDay();
-  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  const runKey = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${hhmm}`;
+  const day = now.getDay(); const minute = date => Math.floor(date.getTime() / 60_000);
+  const runKey = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   const results = [];
-  for (const policy of items) {
-    if (!policy.enabled || policy.time !== hhmm || !policy.days.includes(day) || policy.lastRunKey === runKey) continue;
-    policy.lastRunKey = runKey; policy.lastRunAt = now.toISOString(); policy.lastResult = 'running';
-    writePolicies(items);
+  for (const policy of readPolicies()) {
+    if (!policy.enabled || !policy.days.includes(day) || minute(scheduledFor(policy, now)) !== minute(now) || policy.lastRunKey === runKey) continue;
+    recordRun(policy.id, { lastRunKey: runKey, lastRunAt: now.toISOString(), lastResult: 'running', lastTask: null, lastOutcome: null });
     try {
       const result = demo ? { accepted: true, demo: true } : await runBackup({ node: policy.node, vmid: policy.vmid, storage: policy.storage, mode: policy.mode, compress: 'zstd' });
-      policy.lastResult = demo ? 'simulated' : 'accepted';
-      policy.lastTask = result?.task || null;
-      results.push({ id: policy.id, status: policy.lastResult, result });
+      const lastResult = demo ? 'simulated' : 'accepted';
+      recordRun(policy.id, { lastResult, lastTask: result?.task || null });
+      results.push({ id: policy.id, status: lastResult, result });
       try { await notify({ type: 'scheduled-backup-accepted', policy: policy.label, node: policy.node, vmid: policy.vmid, storage: policy.storage, demo }); }
       catch (notifyErr) { console.warn(`NEXUS backup notify: ${notifyErr.message}`); }
     } catch (error) {
-      policy.lastResult = `failed: ${String(error.message || error).slice(0, 180)}`;
-      policy.lastTask = null;
-      results.push({ id: policy.id, status: 'failed', error: policy.lastResult });
-      try { await notify({ type: 'scheduled-backup-failed', policy: policy.label, node: policy.node, vmid: policy.vmid, error: policy.lastResult, demo: false }); }
+      const lastResult = `failed: ${String(error.message || error).slice(0, 180)}`;
+      recordRun(policy.id, { lastResult });
+      results.push({ id: policy.id, status: 'failed', error: lastResult });
+      try { await notify({ type: 'scheduled-backup-failed', policy: policy.label, node: policy.node, vmid: policy.vmid, error: lastResult, demo: false }); }
       catch (notifyErr) { console.warn(`NEXUS backup notify: ${notifyErr.message}`); }
     }
-    writePolicies(items);
   }
   return results;
+}
+
+const MAX_BACKUP_MS = 48 * 3_600_000; // stop asking about a task that Proxmox no longer knows
+
+/** "accepted" only means that a backup started. Ask Proxmox how it ended, keep the answer, and report a failure. */
+export async function checkStartedBackups({ now = new Date(), getTaskStatus, notify = async () => {} } = {}) {
+  const started = readPolicies().filter(policy => policy.lastResult === 'accepted' && policy.lastTask && !policy.lastOutcome && now - Date.parse(policy.lastRunAt) < MAX_BACKUP_MS);
+  await Promise.all(started.map(async policy => {
+    const task = await getTaskStatus({ node: policy.node, upid: policy.lastTask }).catch(() => null); // asked again on the next tick
+    if (!task?.exitstatus) return;
+    const lastOutcome = String(task.exitstatus).slice(0, 180);
+    recordRun(policy.id, { lastOutcome });
+    if (lastOutcome === 'OK' || lastOutcome.startsWith('WARNINGS')) return;
+    try { await notify({ type: 'scheduled-backup-failed', policy: policy.label, node: policy.node, vmid: policy.vmid, storage: policy.storage, error: lastOutcome, demo: false }); }
+    catch (notifyErr) { console.warn(`NEXUS backup notify: ${notifyErr.message}`); }
+  }));
 }

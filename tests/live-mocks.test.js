@@ -527,7 +527,7 @@ test('Proxmox 9 payloads (src/proxmox.js)', { skip: OPENSSL_SKIP }, async (t) =>
   const logLines = Array.from({ length: 450 }, (_, i) => ({ n: i + 1, t: i === 449 ? 'TASK ERROR: job errors' : `line ${i + 1}` }));
   const mock = await listenHttps({ key: certs.key, cert: certs.cert }, (req, res) => {
     const { pathname, searchParams } = new URL(req.url || '/', 'https://127.0.0.1');
-    if (/^\/api2\/json\/nodes\/pve\d\/tasks$/.test(pathname)) { res.writeHead(403); return res.end('{"data":null}'); }
+    if (/^\/api2\/json\/nodes\/pve\d\/tasks$/.test(pathname)) { res.writeHead(403, 'Permission check failed (/, Sys.Audit)'); return res.end('{"data":null}'); }
     if (pathname.endsWith('/log')) {
       const first = Number(searchParams.get('start') || 0);
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -568,7 +568,7 @@ test('Proxmox 9 payloads (src/proxmox.js)', { skip: OPENSSL_SKIP }, async (t) =>
 
     await t.test('a refused task list says so instead of looking empty', () => {
       assert.deepEqual(out.overview.tasks, []);
-      assert.equal(out.overview.tasksError, 'Proxmox API error: HTTP 403');
+      assert.equal(out.overview.tasksError, 'Proxmox API error: HTTP 403 Permission check failed (/, Sys.Audit)');
     });
 
     await t.test('a long task log keeps its end, where the result is', () => {
@@ -800,6 +800,7 @@ test('live src/server.js automation tick with missing readings', { skip: OPENSSL
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-srv-cert-c-'));
   const certs = generateSelfSignedCert(OPENSSL_BIN, tempDir);
   const GIB = 1024 ** 3;
+  const backupTask = 'UPID:pve3:0000AAAA:00000001:00000001:vzdump:101:root@pam:';
   const pveMock = await listenHttps({ key: certs.key, cert: certs.cert }, (req, res) => {
     const route = new URL(req.url || '/', 'https://127.0.0.1').pathname.replace('/api2/json', '');
     const data = {
@@ -810,6 +811,7 @@ test('live src/server.js automation tick with missing readings', { skip: OPENSSL
         { node: 'pve3', status: 'online', cpu: 0.97, maxcpu: 8, mem: 4 * GIB, maxmem: 16 * GIB, uptime: 7200 },
       ],
       '/nodes/pve3/status': { cpu: 0.97, memory: { used: 4 * GIB, total: 16 * GIB }, uptime: 7200 },
+      [`/nodes/pve3/tasks/${encodeURIComponent(backupTask)}/status`]: { status: 'stopped', exitstatus: 'job errors' },
       '/cluster/resources': [
         { id: 'storage/pve1/nas', type: 'storage', storage: 'nas', node: 'pve1', status: 'unknown' },
         { id: 'storage/pve1/local', type: 'storage', storage: 'local', node: 'pve1', status: 'available', disk: 10 * GIB, maxdisk: 100 * GIB },
@@ -825,6 +827,7 @@ test('live src/server.js automation tick with missing readings', { skip: OPENSSL
       pveUrl: pveMock.url,
       pveCaFile: certs.certPath,
       dataFiles: {
+        'backup-policies.json': [{ id: '00000000-0000-4000-8000-000000000001', node: 'pve3', type: 'qemu', vmid: 101, storage: 'nas', mode: 'snapshot', time: '03:00', days: [0], label: 'Weekly', enabled: false, lastRunAt: new Date().toISOString(), lastResult: 'accepted', lastTask: backupTask }],
         'alert-state.json': Object.fromEntries(active.map((parts) => [parts.join(':'), true])),
         'alerts.json': active.map(([node, metric, target]) => ({ id: [node, metric, target].filter(Boolean).join(':'), type: 'threshold-exceeded', node, metric, ...(target ? { target } : {}), value: 95, threshold: 90, at: '2026-12-30T12:00:00.000Z', resolvedAt: null })),
       },
@@ -847,6 +850,11 @@ test('live src/server.js automation tick with missing readings', { skip: OPENSSL
     });
     await t.test('only an alert with a real reading below its threshold is resolved', () => {
       assert.deepEqual(alerts.filter((alert) => alert.resolvedAt).map((alert) => alert.id), ['pve1:storage:local']);
+    });
+    await t.test('a scheduled backup that failed after it started is saved and logged as failed', () => {
+      assert.equal(JSON.parse(read('backup-policies.json'))[0].lastOutcome, 'job errors');
+      const [entry] = read('audit.jsonl').trim().split('\n').map((line) => JSON.parse(line));
+      assert.deepEqual([entry.action, entry.target, entry.outcome, entry.detail], ['automation.backup.failed', 'pve3/101', 'failed', 'Weekly']);
     });
   } finally {
     if (srv) await srv.stop();

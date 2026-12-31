@@ -53,7 +53,9 @@ export function formatDateTime(unixOrIso: unknown): string {
         : unixOrIso * 1000
       : Date.parse(String(unixOrIso));
   if (!Number.isFinite(ms)) return '—';
-  return new Date(ms).toLocaleString([], {
+  const date = new Date(ms);
+  return date.toLocaleString([], {
+    year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
     month: 'short',
     day: 'numeric',
     hour: '2-digit',

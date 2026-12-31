@@ -8,13 +8,13 @@ import { collectDiagnostics } from './diagnostics.js';
 import { createSession, clearSessionCookie, destroySession, isAuthenticated, verifyPassword, revokeAllSessions, sessionStats } from './auth.js';
 import { demoOverview } from './demo.js';
 import { getPbsInventory, getPbsTaskDetail, normalizePbsTaskDetail } from './pbs.js';
-import { getOverview, getClusterHealth, performPowerAction, testConnection, getNodeInventory, getNodeMaintenance, getNodeFirewallInventory, getNodeSdnInventory, getNodeRrd, getStorageRrd, getResourceRrd, getResourceDetails, validateResourceSettings, updateResourceSettings, createResourceSnapshot, getTaskDetails, runNodeBackup, rollbackResourceSnapshot, cloneResource, validateCloneInput, listNodeBackups, restoreGuestBackup, validateRestoreInput, getRestorePreflight, getProvisioningCatalog, validateCreateGuestInput, createGuest, getBackupPreflight, createGuestTermproxy, createGuestVncProxy, restorePbsSnapshot, validatePbsRestoreInput } from './proxmox.js';
+import { getOverview, getClusterHealth, performPowerAction, testConnection, getNodeInventory, getNodeMaintenance, getNodeFirewallInventory, getNodeSdnInventory, getNodeRrd, getStorageRrd, getResourceRrd, getResourceDetails, validateResourceSettings, updateResourceSettings, createResourceSnapshot, getTaskDetails, getTaskStatus, runNodeBackup, rollbackResourceSnapshot, cloneResource, validateCloneInput, listNodeBackups, restoreGuestBackup, validateRestoreInput, getRestorePreflight, getProvisioningCatalog, validateCreateGuestInput, createGuest, getBackupPreflight, createGuestTermproxy, createGuestVncProxy, restorePbsSnapshot, validatePbsRestoreInput } from './proxmox.js';
 import { recordAudit, getAudit } from './audit.js';
 import { getDockerStatus, listDockerContainers, getDockerContainerDetails, performDockerAction, getDockerContainerLogs, streamDockerContainerLogs, listDockerImages, getDockerMaintenance, listDockerImageUpdates, validateDockerContainerConfiguration, updateDockerContainerConfiguration } from './docker.js';
 import { listComposeProjects, inspectComposeProject, runComposeProject, listComposeUpdateHistory } from './compose.js';
 import { planBackupRetention, buildRestorePreflight } from './backup-lifecycle.js';
 import { proxyGuestTerminal, proxyGuestVnc } from './console-proxy.js';
-import { listBackupPolicies, createBackupPolicy, updateBackupPolicy, deleteBackupPolicy, listMaintenanceWindows, createMaintenanceWindow, updateMaintenanceWindow, deleteMaintenanceWindow, runDueMaintenanceReminders, listMetrics, recordMetric, runDueBackupPolicies, evaluateThresholdAlerts, sendWebhook, detectWebhookFormat, listAlerts, acknowledgeAlert } from './automation.js';
+import { listBackupPolicies, createBackupPolicy, updateBackupPolicy, deleteBackupPolicy, listMaintenanceWindows, createMaintenanceWindow, updateMaintenanceWindow, deleteMaintenanceWindow, runDueMaintenanceReminders, listMetrics, recordMetric, runDueBackupPolicies, checkStartedBackups, evaluateThresholdAlerts, sendWebhook, detectWebhookFormat, listAlerts, acknowledgeAlert } from './automation.js';
 import { listBookmarks, createBookmark, updateBookmark, deleteBookmark } from './bookmarks.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1267,15 +1267,12 @@ async function automationTick() {
   automationTickRunning = true;
   try {
     const now = new Date();
-    await runDueBackupPolicies({
-      now,
-      demo: config.demo,
-      runBackup: runNodeBackup,
-      notify: event => {
-        recordAudit({ action: event.type === 'scheduled-backup-failed' ? 'automation.backup.failed' : 'automation.backup.accepted', target: `${event.node || 'unknown'}/${event.vmid || ''}`, outcome: event.type === 'scheduled-backup-failed' ? 'failed' : (event.demo ? 'simulated' : 'accepted'), detail: event.policy || '' });
-        return config.webhookUrl ? sendWebhook(config.webhookUrl, event, fetch, { format: config.webhookFormat, telegramChatId: config.telegramChatId }).catch(error => console.warn(`NEXUS webhook: ${error.message}`)) : Promise.resolve();
-      },
-    });
+    const notify = event => {
+      recordAudit({ action: event.type === 'scheduled-backup-failed' ? 'automation.backup.failed' : 'automation.backup.accepted', target: `${event.node || 'unknown'}/${event.vmid || ''}`, outcome: event.type === 'scheduled-backup-failed' ? 'failed' : (event.demo ? 'simulated' : 'accepted'), detail: event.policy || '' });
+      return config.webhookUrl ? sendWebhook(config.webhookUrl, event, fetch, { format: config.webhookFormat, telegramChatId: config.telegramChatId }).catch(error => console.warn(`NEXUS webhook: ${error.message}`)) : Promise.resolve();
+    };
+    await runDueBackupPolicies({ now, demo: config.demo, runBackup: runNodeBackup, notify });
+    if (!config.demo) await checkStartedBackups({ now, getTaskStatus, notify });
     if (config.webhookUrl) {
       await runDueMaintenanceReminders({
         now,

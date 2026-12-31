@@ -22,7 +22,7 @@ import type { ComposeProject, ConfirmOptions, DockerContainer, DockerStatus, Doc
 /** Same as Docker's own view: paused and restarting (crash-looping) containers are not stopped. */
 const ACTIVE_STATES = ['running', 'paused', 'restarting'];
 
-function containerBadge(c: DockerContainer & { health?: string | null }): { tone: 'green' | 'cyan' | 'amber' | 'red' | 'slate'; label: string } {
+function containerBadge(c: DockerContainer): { tone: 'green' | 'cyan' | 'amber' | 'red' | 'slate'; label: string } {
   if (c.state === 'running') {
     if (c.health === 'unhealthy') return { tone: 'red', label: 'Unhealthy' };
     if (c.health === 'starting') return { tone: 'cyan', label: 'Starting' };
@@ -35,6 +35,9 @@ function containerBadge(c: DockerContainer & { health?: string | null }): { tone
   const exitCode = Number(c.status?.match(/^Exited \((\d+)\)/)?.[1] ?? 0);
   return { tone: [0, 130, 137, 143].includes(exitCode) ? 'slate' : 'red', label: c.status || c.state };
 }
+
+/** Docker reads 0 as "leave it as it is", so a limit that is already set can be changed but not taken off. */
+const limitHint = (current?: number) => (current ? 'Docker can change this limit, but not remove it' : '0 = no limit');
 
 /** null = loaded fine; otherwise why that list is missing. */
 type DetailErrors = Record<'images' | 'projects' | 'history' | 'maintenance', string | null>;
@@ -844,10 +847,10 @@ function DockerInspectorDrawer({
               </div>
             )}
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Memory limit (MB)" hint="0 = unlimited">
+              <Field label="Memory limit (MB)" hint={limitHint(details.config?.memoryLimitBytes)}>
                 <input className="nexus-input" type="number" min={0} value={memMb} onChange={(e) => setMemMb(e.target.value)} />
               </Field>
-              <Field label="CPU limit (cores)" hint="0 = unlimited">
+              <Field label="CPU limit (cores)" hint={limitHint(details.config?.cpuLimit)}>
                 <input className="nexus-input" type="number" step="0.1" min={0} max={128} value={cpu} onChange={(e) => setCpu(e.target.value)} />
               </Field>
             </div>
