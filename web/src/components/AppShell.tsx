@@ -32,11 +32,12 @@ export interface ShellAlert {
   severity?: 'warning' | 'critical' | 'info';
 }
 
-/** `lost` = the last refresh failed, so anything on screen is old. */
-export type ConnectionState = 'online' | 'connecting' | 'offline' | 'lost';
+/** `lost` = the last refresh failed, so anything on screen is old. `paused` = you turned auto-refresh off. */
+export type ConnectionState = 'online' | 'paused' | 'connecting' | 'offline' | 'lost';
 
 export const CONNECTION_STYLE: Record<ConnectionState, { label: string; dot: string; ring: string }> = {
   online: { label: 'Online', dot: 'bg-emerald-400', ring: 'shadow-[0_0_0_4px_rgba(52,211,153,0.16)]' },
+  paused: { label: 'Refresh paused', dot: 'bg-slate-400', ring: 'shadow-[0_0_0_4px_rgba(148,163,184,0.16)]' },
   connecting: { label: 'Connecting…', dot: 'bg-amber-400', ring: 'shadow-[0_0_0_4px_rgba(251,191,36,0.16)]' },
   offline: { label: 'Offline', dot: 'bg-rose-400', ring: 'shadow-[0_0_0_4px_rgba(251,113,133,0.16)]' },
   lost: { label: 'Not responding', dot: 'bg-rose-400', ring: 'shadow-[0_0_0_4px_rgba(251,113,133,0.16)]' },

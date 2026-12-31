@@ -145,6 +145,16 @@ describe('App live connection', () => {
     expect(nexus.calls('/api/automation')).toBe(2);
   });
 
+  it('does not call old numbers live while auto-refresh is paused', async () => {
+    localStorage.setItem('nexus_refresh_ms', '0');
+    fakeNexus();
+    render(<App />);
+    expect(await screen.findByText('Proxmox VE 9.1 · Refresh paused')).toBeInTheDocument();
+    expect(screen.queryByText(/Live|Online|W now/)).toBeNull();
+    fireEvent.change(screen.getByRole('combobox', { name: /refresh/i }), { target: { value: '15000' } });
+    expect(screen.getByText('Live · pve.lan')).toBeInTheDocument();
+  });
+
   it('does nothing in a hidden tab and catches up at once when it is shown again', async () => {
     const nexus = fakeNexus();
     render(<App />);

@@ -427,9 +427,11 @@ export default function App() {
     ? 'online'
     : !overview || catchingUp
     ? 'connecting'
-    : nodeOnline
-    ? 'online'
-    : 'offline';
+    : !nodeOnline
+    ? 'offline'
+    : refreshIntervalMs <= 0
+    ? 'paused'
+    : 'online';
   const connectionProblem = connectionError && {
     title: connectionError.nexusDown ? "Can't reach NEXUS" : `Can't reach Proxmox${overview ? '' : ' yet'}`,
     detail: [
