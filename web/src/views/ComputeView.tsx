@@ -3,6 +3,8 @@ import {
   Box,
   Copy,
   Camera,
+  LayoutGrid,
+  List,
   Play,
   Plus,
   Power,
@@ -40,7 +42,18 @@ export function ComputeView({
 }) {
   const [filter, setFilter] = useState<'all' | 'qemu' | 'lxc' | 'running' | 'stopped'>('all');
   const [sortBy, setSortBy] = useState<'vmid' | 'name' | 'cpu' | 'ram' | 'status'>('vmid');
+  const [layout, setLayout] = useState<'cards' | 'table'>(() => {
+    try {
+      return localStorage.getItem('nexus_compute_layout') === 'table' ? 'table' : 'cards';
+    } catch {
+      return 'cards';
+    }
+  });
   const [query, setQuery] = useState('');
+  const changeLayout = (next: 'cards' | 'table') => {
+    setLayout(next);
+    try { localStorage.setItem('nexus_compute_layout', next); } catch { /* ignore */ }
+  };
   const [createOpen, setCreateOpen] = useState(false);
   const [activeTask, setActiveTask] = useState<{ node: string; upid: string; title: string } | null>(null);
   const [busyGuestKey, setBusyGuestKey] = useState<string | null>(null);
@@ -99,11 +112,11 @@ export function ComputeView({
     <div className="space-y-6 animate-in">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-cyan-400 mb-1">
+          <div className="font-mono text-[11px] uppercase tracking-[0.14em] accent-text mb-1">
             Virtualization
           </div>
-          <h1 className="text-3xl font-bold tracking-tight">
-            VMs &amp; Containers<span className="text-cyan-400">.</span>
+          <h1 className="text-3xl font-semibold tracking-tight">
+            VMs &amp; Containers
           </h1>
           <p className="text-sm text-[var(--text-muted)] mt-1">
             Click any guest to inspect configuration, live charts, console, snapshots, or clone it.
@@ -141,7 +154,7 @@ export function ComputeView({
               className={cn(
                 'shrink-0 px-3.5 py-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer',
                 filter === id
-                  ? 'bg-cyan-400/14 border-cyan-400/35 text-cyan-300'
+                  ? 'accent-pill'
                   : 'bg-[var(--panel)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
               )}
             >
@@ -150,6 +163,26 @@ export function ComputeView({
           ))}
         </div>
         <div className="flex items-center gap-2">
+          <div className="inline-flex p-0.5 rounded-xl bg-[var(--panel)] border border-[var(--border)] shrink-0">
+            <button
+              type="button"
+              onClick={() => changeLayout('cards')}
+              aria-label="Card view"
+              title="Card view"
+              className={cn('p-2 rounded-lg cursor-pointer transition-colors', layout === 'cards' ? 'accent-btn' : 'text-[var(--text-muted)] hover:text-[var(--text)]')}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => changeLayout('table')}
+              aria-label="Table view"
+              title="Table view"
+              className={cn('p-2 rounded-lg cursor-pointer transition-colors', layout === 'table' ? 'accent-btn' : 'text-[var(--text-muted)] hover:text-[var(--text)]')}
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+          </div>
           <select
             aria-label="Sort guests"
             value={sortBy}
@@ -174,8 +207,76 @@ export function ComputeView({
         </div>
       </div>
 
-      {/* Guest Grid */}
+      {/* Guest Grid or Compact Table */}
       {filtered.length ? (
+        layout === 'table' ? (
+          <Card className="p-0 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--border)] font-mono uppercase text-[var(--text-soft)] bg-slate-500/[0.06]">
+                  <tr>
+                    <th className="px-4 py-3">Guest</th>
+                    <th className="px-3 py-3">Status</th>
+                    <th className="px-3 py-3">CPU</th>
+                    <th className="px-3 py-3">RAM</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {filtered.map((g) => {
+                    const running = isRunning(g.status);
+                    const cpu = Math.min(100, Math.round(Number(g.cpu || 0) * 100));
+                    const ram = Math.round(pct(g.mem, g.maxmem));
+                    const gKey = g.id || `${g.type}:${g.node}:${g.vmid}`;
+                    const isBusy = busyGuestKey === gKey;
+                    return (
+                      <tr key={gKey} className="hover:bg-slate-500/[0.04]">
+                        <td className="px-4 py-3">
+                          <button type="button" onClick={() => onSelectGuest(g)} className="text-left flex items-center gap-2.5 cursor-pointer">
+                            {g.type === 'qemu' ? <Server className={cn('w-4 h-4 shrink-0', running ? 'accent-text' : 'text-[var(--text-soft)]')} /> : <Box className={cn('w-4 h-4 shrink-0', running ? 'accent-text' : 'text-[var(--text-soft)]')} />}
+                            <div>
+                              <div className="font-semibold text-[var(--text)]">{g.name || `${g.type.toUpperCase()} ${g.vmid}`}</div>
+                              <div className="font-mono text-[10px] text-[var(--text-soft)]">{g.type.toUpperCase()} {g.vmid} · {g.node}</div>
+                            </div>
+                          </button>
+                        </td>
+                        <td className="px-3 py-3">
+                          <Badge tone={running ? 'green' : 'slate'}>{running ? 'Running' : g.status || 'Stopped'}</Badge>
+                        </td>
+                        <td className="px-3 py-3 font-mono tabular-nums text-[var(--text-muted)]">{cpu}%</td>
+                        <td className="px-3 py-3 font-mono tabular-nums text-[var(--text-muted)]">{ram}%</td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {running ? (
+                              <>
+                                <Button size="sm" variant="secondary" disabled={isBusy} onClick={() => powerAction(g, 'reboot')} title="Reboot">
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                </Button>
+                                <Button size="sm" variant="secondary" disabled={isBusy} onClick={() => powerAction(g, 'shutdown')} title="Stop">
+                                  <Power className="w-3.5 h-3.5" />
+                                </Button>
+                              </>
+                            ) : (
+                              <Button size="sm" variant="primary" disabled={isBusy} onClick={() => powerAction(g, 'start')}>
+                                <Play className="w-3.5 h-3.5" /> Start
+                              </Button>
+                            )}
+                            <Button size="sm" variant="secondary" onClick={() => onSelectGuest(g, 'snapshots')} title="Snapshots">
+                              <Camera className="w-3.5 h-3.5" />
+                            </Button>
+                            <Button size="sm" variant="secondary" onClick={() => onSelectGuest(g, 'console')} title={g.type === 'lxc' ? 'Open shell' : 'Open console'}>
+                              <Terminal className="w-3.5 h-3.5 accent-text" />
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filtered.map((g) => {
             const running = isRunning(g.status);
@@ -185,7 +286,7 @@ export function ComputeView({
             const gKey = g.id || `${g.type}:${g.node}:${g.vmid}`;
             const isBusy = busyGuestKey === gKey;
             return (
-              <Card key={gKey} className="flex flex-col gap-4 hover:border-cyan-400/35 transition-all">
+              <Card key={gKey} className="flex flex-col gap-4 hover:border-[var(--accent-border)] transition-all">
                 <button
                   type="button"
                   onClick={() => onSelectGuest(g)}
@@ -196,7 +297,7 @@ export function ComputeView({
                       className={cn(
                         'w-10 h-10 rounded-xl flex items-center justify-center border shrink-0',
                         running
-                          ? 'bg-cyan-400/10 border-cyan-400/25 text-cyan-300'
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] accent-text'
                           : 'bg-slate-500/10 border-[var(--border)] text-[var(--text-soft)]'
                       )}
                     >
@@ -265,16 +366,26 @@ export function ComputeView({
                   <Button
                     size="sm"
                     variant="secondary"
+                    onClick={() => onSelectGuest(g, 'snapshots')}
+                    title="View or create snapshots"
+                    aria-label={`Snapshots for ${g.name || g.vmid}`}
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
                     onClick={() => onSelectGuest(g, 'console')}
                     title={g.type === 'lxc' ? 'Open interactive LXC shell' : 'Open VM console'}
                   >
-                    <Terminal className="w-4 h-4 text-cyan-300" /> {g.type === 'lxc' ? 'Shell' : 'Console'}
+                    <Terminal className="w-4 h-4 accent-text" /> {g.type === 'lxc' ? 'Shell' : 'Console'}
                   </Button>
                 </div>
               </Card>
             );
           })}
         </div>
+        )
       ) : (
         <EmptyState
           icon={<Server className="w-7 h-7" />}

@@ -1,22 +1,25 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowRight,
-  Box,
   CheckCircle2,
   ChevronDown,
   Clock,
   Cpu,
+  Gauge,
   HardDrive,
   MemoryStick,
+  PackageCheck,
   Server,
   ShieldCheck,
   Sparkles,
   Terminal,
+  Zap,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { cn, formatBytes, formatClock, formatDuration, formatTimeAgo, isRunning, pct } from '../lib/format';
 import { CpuMemoryChart } from '../components/Charts';
+import { computeEffectiveRateEur, estimateWallWatts, loadPowerConfig } from './PowerView';
 import { Badge, Button, Card, CardHeader, EmptyState, Meter } from '../components/ui';
 import type {
   AutomationResponse,
@@ -62,7 +65,12 @@ export function OverviewView({
   const vms = guests.filter((r) => r.type === 'qemu');
   const cts = guests.filter((r) => r.type === 'lxc');
 
-  const cpuPct = details.cpu !== undefined ? Math.min(100, Math.max(0, Number(details.cpu) * 100)) : primaryNode?.cpu !== undefined ? Math.min(100, Math.max(0, Number(primaryNode.cpu) * 100)) : 0;
+  const cpuPct =
+    details.cpu !== undefined
+      ? Math.min(100, Math.max(0, Number(details.cpu) * 100))
+      : primaryNode?.cpu !== undefined
+      ? Math.min(100, Math.max(0, Number(primaryNode.cpu) * 100))
+      : 0;
   const memUsed = Number(details.memory?.used ?? primaryNode?.mem ?? 0);
   const memTotal = Number(details.memory?.total ?? primaryNode?.maxmem ?? 0);
   const memPct = pct(memUsed, memTotal);
@@ -76,7 +84,14 @@ export function OverviewView({
   const [timeframe, setTimeframe] = useState('hour');
   const [samples, setSamples] = useState<RrdSample[]>([]);
   const [rrdErr, setRrdErr] = useState('');
-  const [guideOpen, setGuideOpen] = useState(true);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [healthSummary, setHealthSummary] = useState<{
+    disksTotal: number;
+    disksPassed: number;
+    disksFailed: number;
+    maxTempC: number | null;
+    updatesCount: number | null;
+  } | null>(null);
 
   const activeNode = rrdNode && nodes.some((n) => n.node === rrdNode) ? rrdNode : primaryNode?.node || '';
 
@@ -96,6 +111,52 @@ export function OverviewView({
     };
   }, [activeNode, timeframe, lastUpdated]);
 
+  useEffect(() => {
+    if (!primaryNode?.node) return;
+    let cancelled = false;
+    const nodeEnc = encodeURIComponent(primaryNode.node);
+    Promise.allSettled([
+      api<any>(`/api/nodes/${nodeEnc}/inventory`),
+      api<any>(`/api/nodes/${nodeEnc}/maintenance`),
+    ]).then(([invR, maintR]) => {
+      if (cancelled) return;
+      const disks = invR.status === 'fulfilled' && Array.isArray(invR.value?.disks) ? invR.value.disks : [];
+      const healths = disks.map((d: any) =>
+        String(d.smart?.health || d.smart?.text || d.smart?.result || d.health || '').toUpperCase()
+      );
+      const disksPassed = healths.filter((h: string) => h === 'PASSED' || h === 'OK').length;
+      const disksFailed = healths.filter((h: string) => /FAIL|BAD|CRITICAL|ERROR/.test(h)).length;
+      const temps = disks
+        .map((d: any) => Number(d.smart?.temperature ?? d.temperature))
+        .filter((t: number) => Number.isFinite(t) && t > 0 && t < 130);
+      const updatesCount =
+        maintR.status === 'fulfilled' && Array.isArray(maintR.value?.updates) ? maintR.value.updates.length : null;
+      setHealthSummary({
+        disksTotal: disks.length,
+        disksPassed,
+        disksFailed,
+        maxTempC: temps.length ? Math.max(...temps) : null,
+        updatesCount,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [primaryNode?.node]);
+
+  const powerEstimate = useMemo(() => {
+    const cfg = loadPowerConfig();
+    const rate = computeEffectiveRateEur(cfg);
+    const watts = estimateWallWatts(cpuPct, cfg);
+    const hours = Math.max(0, Math.min(24, Number(cfg.hoursPerDay) || 24));
+    const monthEur = ((watts * hours * 30.4375) / 1000) * rate.allInPerKwh + rate.fixedPerMonthEur;
+    return { watts, monthEur, measured: cfg.mode === 'measured' };
+  }, [cpuPct]);
+
+  const loadAvgStr = Array.isArray(details.loadavg) && details.loadavg.length
+    ? details.loadavg.slice(0, 3).map((v: any) => Number(v).toFixed(2)).join(' · ')
+    : '—';
+
   const pveOk = Boolean(overview?.connected && (status?.demo || status?.pveConfigured));
   const guestsOk = guests.length > 0;
   const dockerOk = Boolean(status?.dockerConfigured);
@@ -103,8 +164,8 @@ export function OverviewView({
   const readyCount = [pveOk, guestsOk, dockerOk, backupOk].filter(Boolean).length;
 
   useEffect(() => {
-    if (readyCount === 4) setGuideOpen(false);
-  }, [readyCount]);
+    if (!pveOk || !guestsOk) setGuideOpen(true);
+  }, [pveOk, guestsOk]);
 
   const avg = (key: 'cpuPercent' | 'memoryPercent') => {
     const vals = samples
@@ -121,8 +182,8 @@ export function OverviewView({
 
   return (
     <div className="space-y-6 animate-in">
-      {/* Calm Status & Quick Actions Header */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-2">
+      {/* Calm Header */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-1">
         <div>
           <div className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)] mb-1.5">
             <span className="w-2 h-2 rounded-full bg-emerald-400/90" />
@@ -176,16 +237,16 @@ export function OverviewView({
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
-        <Card className="p-5 hover:border-cyan-400/30 transition-colors">
+        <Card className="p-5 hover:border-[var(--accent-border)] transition-colors">
           <div className="flex items-center justify-between text-[var(--text-soft)] mb-3">
             <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Processor</span>
-            <Cpu className="w-4 h-4 text-cyan-400" />
+            <Cpu className="w-4 h-4 accent-text" />
           </div>
           <div className="flex items-baseline gap-2 mb-3">
-            <span className="text-3xl font-bold tracking-tight tabular-nums text-[var(--text)]">
+            <span className="text-3xl font-semibold tracking-tight tabular-nums text-[var(--text)]">
               {primaryNode ? `${Math.round(cpuPct)}%` : '—'}
             </span>
-            <span className="text-xs text-[var(--text-muted)]">CPU load</span>
+            <span className="text-xs text-[var(--text-muted)]">CPU</span>
           </div>
           <Meter value={cpuPct} tone="cyan" />
           <div className="text-xs text-[var(--text-soft)] mt-2.5 truncate">
@@ -193,16 +254,16 @@ export function OverviewView({
           </div>
         </Card>
 
-        <Card className="p-5 hover:border-emerald-400/30 transition-colors">
+        <Card className="p-5 hover:border-[var(--accent-border)] transition-colors">
           <div className="flex items-center justify-between text-[var(--text-soft)] mb-3">
             <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Memory</span>
             <MemoryStick className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="flex items-baseline gap-2 mb-3">
-            <span className="text-3xl font-bold tracking-tight tabular-nums text-[var(--text)]">
+            <span className="text-3xl font-semibold tracking-tight tabular-nums text-[var(--text)]">
               {memTotal ? `${Math.round(memPct)}%` : '—'}
             </span>
-            <span className="text-xs text-[var(--text-muted)]">RAM used</span>
+            <span className="text-xs text-[var(--text-muted)]">RAM</span>
           </div>
           <Meter value={memPct} tone="green" />
           <div className="text-xs text-[var(--text-soft)] mt-2.5 truncate tabular-nums">
@@ -210,13 +271,13 @@ export function OverviewView({
           </div>
         </Card>
 
-        <Card className="p-5 hover:border-amber-400/30 transition-colors">
+        <Card className="p-5 hover:border-[var(--accent-border)] transition-colors">
           <div className="flex items-center justify-between text-[var(--text-soft)] mb-3">
             <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Storage</span>
             <HardDrive className="w-4 h-4 text-amber-400" />
           </div>
           <div className="flex items-baseline gap-2 mb-3">
-            <span className="text-3xl font-bold tracking-tight tabular-nums text-[var(--text)]">
+            <span className="text-3xl font-semibold tracking-tight tabular-nums text-[var(--text)]">
               {diskTotal ? `${Math.round(diskPct)}%` : '—'}
             </span>
             <span className="text-xs text-[var(--text-muted)]">{primaryStorage?.storage || 'Primary'}</span>
@@ -227,94 +288,95 @@ export function OverviewView({
           </div>
         </Card>
 
-        <Card className="p-5 hover:border-cyan-400/30 transition-colors">
+        <Card className="p-5 hover:border-[var(--accent-border)] transition-colors">
           <div className="flex items-center justify-between text-[var(--text-soft)] mb-3">
             <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Uptime</span>
-            <Clock className="w-4 h-4 text-cyan-400" />
+            <Clock className="w-4 h-4 accent-text" />
           </div>
           <div className="flex items-baseline gap-2 mb-3">
-            <span className="text-3xl font-bold tracking-tight tabular-nums text-[var(--text)]">
+            <span className="text-3xl font-semibold tracking-tight tabular-nums text-[var(--text)]">
               {uptimeSec ? formatDuration(uptimeSec) : '—'}
             </span>
           </div>
-          <div className="flex items-center gap-1.5 text-xs text-emerald-300 mt-4">
+          <div className="flex items-center gap-1.5 text-xs text-emerald-400 mt-4">
             <span className="w-2 h-2 rounded-full bg-emerald-400" />
             {vms.filter((v) => isRunning(v.status)).length} VMs · {cts.filter((c) => isRunning(c.status)).length} LXCs running
           </div>
         </Card>
       </div>
 
-      {/* Quick Actions */}
+      {/* Compact Health & Power Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {[
-          { label: 'VMs & Containers', hint: 'Start, stop, create & console', icon: Cpu, click: () => onNavigate('compute') },
-          { label: 'Snapshots & Backups', hint: 'Protect or restore guests', icon: ShieldCheck, click: () => onOpenOps('backups') },
-          { label: 'Auto Backup Presets', hint: '1-tap nightly or weekly', icon: Clock, click: () => onOpenOps('automation') },
-          { label: 'Docker Containers', hint: 'Logs, restarts & stacks', icon: Box, click: () => onNavigate('docker') },
-        ].map((q) => {
-          const Icon = q.icon;
-          return (
-            <button
-              key={q.label}
-              type="button"
-              onClick={q.click}
-              className="nexus-card p-4 text-left flex items-start gap-3 hover:border-cyan-400/35 hover:-translate-y-0.5 transition-all cursor-pointer"
-            >
-              <div className="w-9 h-9 rounded-xl bg-cyan-400/10 border border-cyan-400/20 flex items-center justify-center text-cyan-300 shrink-0">
-                <Icon className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-semibold text-[var(--text)] truncate">{q.label}</div>
-                <div className="text-xs text-[var(--text-muted)] mt-0.5 line-clamp-1">{q.hint}</div>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Setup Checklist */}
-      <Card className="p-4 sm:p-5">
         <button
           type="button"
-          onClick={() => setGuideOpen((v) => !v)}
-          className="w-full flex items-center justify-between gap-3 cursor-pointer"
+          onClick={() => onNavigate('power')}
+          className="nexus-card p-3.5 text-left flex items-center gap-3 hover:border-[var(--accent-border)] transition-colors cursor-pointer"
         >
-          <div className="flex items-center gap-3 text-left">
-            <CheckCircle2 className={cn('w-5 h-5', readyCount === 4 ? 'text-emerald-400' : 'text-cyan-400')} />
-            <div>
-              <div className="text-sm font-semibold text-[var(--text)]">Setup checklist</div>
-              <div className="text-xs text-[var(--text-muted)]">Click any step to jump straight there.</div>
+          <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center accent-text shrink-0">
+            <Zap className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[11px] text-[var(--text-soft)]">Est. power</div>
+            <div className="text-sm font-semibold text-[var(--text)] tabular-nums truncate">
+              {powerEstimate.watts.toFixed(1)} W · €{powerEstimate.monthEur.toFixed(2)}/mo
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Badge tone={readyCount === 4 ? 'green' : 'cyan'}>{readyCount} / 4 ready</Badge>
-            <ChevronDown className={cn('w-4 h-4 text-[var(--text-soft)] transition-transform', guideOpen && 'rotate-180')} />
+        </button>
+
+        <div className="nexus-card p-3.5 flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] flex items-center justify-center text-[var(--text-muted)] shrink-0">
+            <Gauge className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[11px] text-[var(--text-soft)]">Host load (1·5·15m)</div>
+            <div className="text-sm font-mono font-medium text-[var(--text)] tabular-nums truncate">
+              {loadAvgStr}
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onOpenOps('system')}
+          className="nexus-card p-3.5 text-left flex items-center gap-3 hover:border-[var(--accent-border)] transition-colors cursor-pointer"
+        >
+          <div className="w-9 h-9 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] flex items-center justify-center text-emerald-400 shrink-0">
+            <HardDrive className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[11px] text-[var(--text-soft)]">Disks &amp; SMART</div>
+            <div className="text-sm font-semibold text-[var(--text)] tabular-nums truncate">
+              {!healthSummary || !healthSummary.disksTotal
+                ? 'Check health'
+                : healthSummary.disksFailed > 0
+                ? `${healthSummary.disksFailed} warning${healthSummary.disksFailed > 1 ? 's' : ''}`
+                : healthSummary.disksPassed > 0
+                ? `${healthSummary.disksPassed}/${healthSummary.disksTotal} healthy${healthSummary.maxTempC !== null ? ` · ${healthSummary.maxTempC}°C` : ''}`
+                : `${healthSummary.disksTotal} disk${healthSummary.disksTotal > 1 ? 's' : ''} found`}
+            </div>
           </div>
         </button>
-        {guideOpen && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4 pt-4 border-t border-[var(--border)]">
-            {[
-              { ok: pveOk, label: 'Proxmox connected', hint: pveOk ? (status?.demo ? 'Demo active' : status?.host) : 'Check Settings', click: () => onNavigate('settings') },
-              { ok: guestsOk, label: 'Guests discovered', hint: guestsOk ? `${guests.length} VM/LXC visible` : 'Check token ACLs', click: () => onNavigate('compute') },
-              { ok: dockerOk, label: 'Docker monitoring', hint: dockerOk ? 'Socket connected' : 'Optional — disabled', click: () => onNavigate('docker') },
-              { ok: backupOk, label: 'Auto backup schedule', hint: backupOk ? `${automation?.policies.length} active` : 'Pick nightly preset', click: () => onOpenOps('automation') },
-            ].map((step) => (
-              <button
-                key={step.label}
-                type="button"
-                onClick={step.click}
-                className="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] hover:border-cyan-400/35 text-left transition-colors cursor-pointer"
-              >
-                <span className={cn('w-2.5 h-2.5 rounded-full mt-1 shrink-0', step.ok ? 'bg-emerald-400' : 'bg-amber-400/80')} />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[var(--text)]">{step.label}</div>
-                  <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">{step.hint}</div>
-                </div>
-              </button>
-            ))}
+
+        <button
+          type="button"
+          onClick={() => onOpenOps('system')}
+          className="nexus-card p-3.5 text-left flex items-center gap-3 hover:border-[var(--accent-border)] transition-colors cursor-pointer"
+        >
+          <div className="w-9 h-9 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] flex items-center justify-center text-amber-400 shrink-0">
+            <PackageCheck className="w-4 h-4" />
           </div>
-        )}
-      </Card>
+          <div className="min-w-0">
+            <div className="text-[11px] text-[var(--text-soft)]">Host updates</div>
+            <div className="text-sm font-semibold text-[var(--text)] tabular-nums truncate">
+              {healthSummary?.updatesCount === null || healthSummary === null
+                ? 'View status'
+                : healthSummary.updatesCount === 0
+                ? 'Up to date'
+                : `${healthSummary.updatesCount} pending`}
+            </div>
+          </div>
+        </button>
+      </div>
 
       {/* Performance History */}
       <Card>
@@ -402,7 +464,7 @@ export function OverviewView({
                 return (
                   <div
                     key={g.id || `${g.type}:${g.node}:${g.vmid}`}
-                    className="p-3.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] hover:border-cyan-400/35 transition-all"
+                    className="p-3.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] hover:border-[var(--accent-border)] transition-all"
                   >
                     <button
                       type="button"
@@ -411,7 +473,7 @@ export function OverviewView({
                     >
                       <div className="flex items-center justify-between gap-2 mb-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <Server className={cn('w-4 h-4 shrink-0', running ? 'text-cyan-300' : 'text-[var(--text-soft)]')} />
+                          <Server className={cn('w-4 h-4 shrink-0', running ? 'accent-text' : 'text-[var(--text-soft)]')} />
                           <span className="text-sm font-semibold text-[var(--text)] truncate">
                             {g.name || `${g.type.toUpperCase()} ${g.vmid}`}
                           </span>
@@ -428,7 +490,7 @@ export function OverviewView({
                         <button
                           type="button"
                           onClick={() => onOpenGuest(g, 'console')}
-                          className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-lg border border-cyan-400/25 bg-cyan-400/10 text-cyan-300 hover:bg-cyan-400/20 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-lg accent-pill hover:brightness-110 cursor-pointer"
                         >
                           <Terminal className="w-3 h-3" /> {g.type === 'lxc' ? 'Open Shell' : 'Open Console'}
                         </button>
@@ -498,7 +560,7 @@ export function OverviewView({
                 {overview.tasks.slice(0, 4).map((t) => {
                   const statusStr = String(t.status || '');
                   const iconCls = !statusStr
-                    ? 'text-cyan-400'
+                    ? 'accent-text'
                     : statusStr === 'OK'
                     ? 'text-emerald-400'
                     : /^ERROR:/i.test(statusStr)
@@ -523,6 +585,50 @@ export function OverviewView({
           </Card>
         </div>
       </div>
+
+      {/* Collapsible Setup Checklist */}
+      <Card className="p-4 sm:p-5">
+        <button
+          type="button"
+          onClick={() => setGuideOpen((v) => !v)}
+          className="w-full flex items-center justify-between gap-3 cursor-pointer"
+        >
+          <div className="flex items-center gap-3 text-left">
+            <CheckCircle2 className={cn('w-5 h-5', readyCount === 4 ? 'text-emerald-400' : 'accent-text')} />
+            <div>
+              <div className="text-sm font-semibold text-[var(--text)]">Setup checklist</div>
+              <div className="text-xs text-[var(--text-muted)]">Optional integrations and quick links.</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge tone={readyCount === 4 ? 'green' : 'slate'}>{readyCount} / 4 ready</Badge>
+            <ChevronDown className={cn('w-4 h-4 text-[var(--text-soft)] transition-transform', guideOpen && 'rotate-180')} />
+          </div>
+        </button>
+        {guideOpen && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4 pt-4 border-t border-[var(--border)]">
+            {[
+              { ok: pveOk, label: 'Proxmox connected', hint: pveOk ? (status?.demo ? 'Demo active' : status?.host) : 'Check Settings', click: () => onNavigate('settings') },
+              { ok: guestsOk, label: 'Guests discovered', hint: guestsOk ? `${guests.length} VM/LXC visible` : 'Check token ACLs', click: () => onNavigate('compute') },
+              { ok: dockerOk, label: 'Docker monitoring', hint: dockerOk ? 'Socket connected' : 'Optional — disabled', click: () => onNavigate('docker') },
+              { ok: backupOk, label: 'Auto backup schedule', hint: backupOk ? `${automation?.policies.length} active` : 'Pick nightly preset', click: () => onOpenOps('automation') },
+            ].map((step) => (
+              <button
+                key={step.label}
+                type="button"
+                onClick={step.click}
+                className="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] hover:border-[var(--accent-border)] text-left transition-colors cursor-pointer"
+              >
+                <span className={cn('w-2.5 h-2.5 rounded-full mt-1 shrink-0', step.ok ? 'bg-emerald-400' : 'bg-amber-400/80')} />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[var(--text)]">{step.label}</div>
+                  <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">{step.hint}</div>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

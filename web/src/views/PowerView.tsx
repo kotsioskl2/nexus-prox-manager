@@ -157,7 +157,7 @@ export function estimateWallWatts(cpuPct: number, cfg: PowerConfig): number {
   return dcWatts / eff;
 }
 
-function loadConfig(): PowerConfig {
+export function loadPowerConfig(): PowerConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
@@ -199,7 +199,7 @@ export function PowerView({
   automation: AutomationResponse | null;
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }) {
-  const [cfg, setCfg] = useState<PowerConfig>(loadConfig);
+  const [cfg, setCfg] = useState<PowerConfig>(loadPowerConfig);
   const [syncing, setSyncing] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [syncMeta, setSyncMeta] = useState<{ source: string; month: string; sourceUrl?: string } | null>(null);

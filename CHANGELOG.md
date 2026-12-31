@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.17.0 — Calm UX Polish, Alert Bell, Health Strip & Smart App Launcher — 2026-12-31
+- Added a **top-bar Alert Bell** (`AppShell.tsx`) showing unacknowledged alerts (with 1-click acknowledge) and new NEXUS version notifications.
+- Updated **Overview** (`OverviewView.tsx`) with a compact **Power & Health strip** (estimated `W` + `€/mo`, real Proxmox load average, SMART disk health/temp, and pending APT updates), collapsed the setup checklist by default once Proxmox and guests are connected, and removed leftover blue/cyan hover accents so everything matches the active theme palette.
+- Simplified **Operations** tabs (`OperationsView.tsx`) to plain-English labels (**Backups**, **Schedules**, **Server Health**, **History**) and hid **Backup Server (PBS)** when not configured.
+- Added a **Cards / Table** toggle and quick **Snapshot** button to **VMs & Containers** (`ComputeView.tsx`) with full theme accent consistency.
+- Upgraded **App Launcher** (`AppsView.tsx`) to suggest running Docker containers with published TCP ports as 1-click **"Add shortcut"** chips and match the active theme palette.
+
 ## 2.16.2 — Simplified Power & Cost view — 2026-12-31
 - Redesigned **Power & Cost** (`web/src/views/PowerView.tsx`) into a calm, plain-English layout showing just **Per month**, **2-month ΑΗΚ bill**, **Power right now**, a simple *"Do you have a smart plug?"* switch, and the 24-hour graph.
 - Moved all ΑΗΚ line items (`Energy`, `Network`, `Fuel adj.`, `PSO`, `RES levy`, `VAT`), hardware fine-tuning, guest CPU split, savings table, UPS calculator, and CO₂ notes inside a collapsible **Show ΑΗΚ bill details & extras** drawer.

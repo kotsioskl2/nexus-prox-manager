@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  Bell,
   Box,
+  Check,
   Cpu,
   Grid2x2,
   HardDrive,
@@ -20,6 +22,13 @@ import { cn } from '../lib/format';
 import { ACCENTS, SURFACES, type AccentId, type DensityMode, type SurfaceTheme } from '../lib/theme';
 import { BrandMark } from './LoginView';
 import type { StatusResponse, ViewId } from '../types';
+
+export interface ShellAlert {
+  id: string;
+  title: string;
+  detail?: string;
+  severity?: 'warning' | 'critical' | 'info';
+}
 
 const NAV_ITEMS: { id: ViewId; label: string; short: string; icon: React.ComponentType<{ className?: string }>; section: 'main' | 'more' }[] = [
   { id: 'overview', label: 'Overview', short: 'Home', icon: LayoutDashboard, section: 'main' },
@@ -66,6 +75,10 @@ export function AppShell({
   density,
   cpuPct = 0,
   memPct = 0,
+  alerts = [],
+  updateAvailable = false,
+  latestVersion = '',
+  onAcknowledgeAlert,
   onChangeSurface,
   onChangeAccent,
   onChangeDensity,
@@ -91,6 +104,10 @@ export function AppShell({
   density: DensityMode;
   cpuPct?: number;
   memPct?: number;
+  alerts?: ShellAlert[];
+  updateAvailable?: boolean;
+  latestVersion?: string;
+  onAcknowledgeAlert?: (id: string) => void;
   onChangeSurface: (s: SurfaceTheme) => void;
   onChangeAccent: (a: AccentId) => void;
   onChangeDensity: (d: DensityMode) => void;
@@ -98,18 +115,22 @@ export function AppShell({
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [paletteMenuOpen, setPaletteMenuOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+
+  const badgeCount = alerts.length + (updateAvailable ? 1 : 0);
 
   useEffect(() => {
-    if (!moreOpen && !paletteMenuOpen) return;
+    if (!moreOpen && !paletteMenuOpen && !alertsOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMoreOpen(false);
         setPaletteMenuOpen(false);
+        setAlertsOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [moreOpen, paletteMenuOpen]);
+  }, [moreOpen, paletteMenuOpen, alertsOpen]);
 
   const countFor = (id: ViewId) => {
     if (id === 'compute') return guestCount;
@@ -136,7 +157,7 @@ export function AppShell({
         <button
           type="button"
           onClick={onOpenPalette}
-          className="mx-4 mb-5 flex items-center gap-2.5 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--panel-2)] text-[var(--text-muted)] text-xs hover:border-cyan-400/35 hover:text-[var(--text)] transition-colors cursor-pointer"
+          className="mx-4 mb-5 flex items-center gap-2.5 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--panel-2)] text-[var(--text-muted)] text-xs hover:border-[var(--accent-border)] hover:text-[var(--text)] transition-colors cursor-pointer"
         >
           <Search className="w-3.5 h-3.5 shrink-0" />
           <span className="flex-1 text-left">Search…</span>
@@ -299,7 +320,95 @@ export function AppShell({
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setPaletteMenuOpen((v) => !v)}
+                onClick={() => {
+                  setAlertsOpen((v) => !v);
+                  setPaletteMenuOpen(false);
+                }}
+                title="Alerts & updates"
+                aria-label="Alerts and updates"
+                className="relative w-9 h-9 rounded-xl border border-[var(--border)] bg-[var(--panel)] text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:border-[var(--accent-border)] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Bell className="w-4 h-4" />
+                {badgeCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-amber-400 text-slate-950 font-mono text-[10px] font-bold flex items-center justify-center">
+                    {badgeCount > 9 ? '9+' : badgeCount}
+                  </span>
+                )}
+              </button>
+              {alertsOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setAlertsOpen(false)} />
+                  <div
+                    role="dialog"
+                    aria-label="Alerts and updates"
+                    className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] nexus-card p-3.5 z-40 shadow-2xl border-[var(--border-strong)] space-y-2.5 animate-in"
+                  >
+                    <div className="flex items-center justify-between pb-2 border-b border-[var(--border)]">
+                      <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--text-soft)]">
+                        Alerts &amp; updates
+                      </span>
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        {badgeCount === 0 ? 'All calm' : `${badgeCount} item${badgeCount === 1 ? '' : 's'}`}
+                      </span>
+                    </div>
+                    {updateAvailable && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAlertsOpen(false);
+                          onNavigate('settings');
+                        }}
+                        className="w-full text-left p-2.5 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] hover:brightness-105 cursor-pointer"
+                      >
+                        <div className="text-xs font-semibold text-[var(--text)]">
+                          NEXUS v{latestVersion || 'new'} is available
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                          Open Settings for the 1-line update command.
+                        </div>
+                      </button>
+                    )}
+                    {alerts.length > 0 ? (
+                      <div className="space-y-2 max-h-64 overflow-y-auto">
+                        {alerts.slice(0, 8).map((a) => (
+                          <div
+                            key={a.id}
+                            className="p-2.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] flex items-start justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-[var(--text)] truncate">{a.title}</div>
+                              {a.detail && <div className="text-[11px] text-[var(--text-muted)] mt-0.5 break-words">{a.detail}</div>}
+                            </div>
+                            {onAcknowledgeAlert && (
+                              <button
+                                type="button"
+                                onClick={() => onAcknowledgeAlert(a.id)}
+                                title="Acknowledge alert"
+                                aria-label={`Acknowledge ${a.title}`}
+                                className="shrink-0 w-7 h-7 rounded-lg border border-[var(--border)] text-[var(--text-muted)] hover:text-emerald-400 hover:border-emerald-400/40 flex items-center justify-center cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : !updateAvailable ? (
+                      <div className="py-5 text-center text-xs text-[var(--text-muted)]">
+                        Everything looks calm — no active alerts.
+                      </div>
+                    ) : null}
+                  </div>
+                </>
+              )}
+            </div>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setPaletteMenuOpen((v) => !v);
+                  setAlertsOpen(false);
+                }}
                 title="Colors & appearance"
                 aria-label="Colors and appearance"
                 className="w-9 h-9 rounded-xl border border-[var(--border)] bg-[var(--panel)] text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:border-[var(--accent-border)] flex items-center justify-center transition-colors cursor-pointer"
@@ -394,7 +503,7 @@ export function AppShell({
               title="Auto-refresh interval"
               value={String(refreshIntervalMs)}
               onChange={(e) => onChangeRefreshInterval(Number(e.target.value))}
-              className="hidden md:block h-9 px-2.5 rounded-xl border border-[var(--border)] bg-[var(--panel)] text-[var(--text-muted)] text-xs font-mono cursor-pointer hover:border-cyan-400/35 focus:outline-none"
+              className="hidden md:block h-9 px-2.5 rounded-xl border border-[var(--border)] bg-[var(--panel)] text-[var(--text-muted)] text-xs font-mono cursor-pointer hover:border-[var(--accent-border)] focus:outline-none"
             >
               <option value="5000">5s</option>
               <option value="15000">15s</option>
@@ -406,9 +515,9 @@ export function AppShell({
               onClick={onRefresh}
               title="Refresh data"
               aria-label="Refresh data"
-              className="w-9 h-9 rounded-xl border border-[var(--border)] bg-[var(--panel)] text-[var(--text-muted)] hover:text-cyan-300 hover:border-cyan-400/35 flex items-center justify-center transition-colors cursor-pointer"
+              className="w-9 h-9 rounded-xl border border-[var(--border)] bg-[var(--panel)] text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:border-[var(--accent-border)] flex items-center justify-center transition-colors cursor-pointer"
             >
-              <RefreshCw className={cn('w-4 h-4', refreshing && 'animate-spin text-cyan-300')} />
+              <RefreshCw className={cn('w-4 h-4', refreshing && 'animate-spin accent-text')} />
             </button>
             {!status?.demo && (
               <button

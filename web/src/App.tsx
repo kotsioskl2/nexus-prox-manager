@@ -80,7 +80,7 @@ class ErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 rounded-lg bg-cyan-400 text-slate-950 font-semibold text-sm cursor-pointer"
+              className="px-4 py-2 rounded-lg accent-btn font-semibold text-sm cursor-pointer"
             >
               Reload NEXUS
             </button>
@@ -95,10 +95,11 @@ class ErrorBoundary extends React.Component<
 export default function App() {
   const [authNeeded, setAuthNeeded] = useState(false);
   const [booted, setBooted] = useState(false);
-  const [version, setVersion] = useState('2.16.2');
+  const [version, setVersion] = useState('2.17.0');
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [automation, setAutomation] = useState<AutomationResponse | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<{ updateAvailable?: boolean; latestVersion?: string } | null>(null);
   const [dockerContainers, setDockerContainers] = useState<DockerContainer[]>([]);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [dockerCount, setDockerCount] = useState<number | null>(null);
@@ -257,6 +258,7 @@ export default function App() {
       await refreshData(true);
       loadAutomation();
       loadBookmarks();
+      api<any>('/api/update-check').then(setUpdateInfo).catch(() => {});
       if (st.dockerConfigured) {
         loadDockerSummary();
       }
@@ -328,6 +330,16 @@ export default function App() {
     }
   }, []);
 
+  const acknowledgeAlert = useCallback(async (id: string) => {
+    try {
+      await api(`/api/automation/alerts/${encodeURIComponent(id)}/acknowledge`, { method: 'POST', body: '{}' });
+      toast('Alert acknowledged.');
+      loadAutomation();
+    } catch (err: any) {
+      toast(err.message, 'error');
+    }
+  }, [toast, loadAutomation]);
+
   async function logout() {
     try {
       await api('/api/auth/logout', { method: 'POST', body: '{}' });
@@ -375,6 +387,14 @@ export default function App() {
   const nodeMemTotal = Number(primaryNode?.details?.memory?.total ?? primaryNode?.maxmem ?? 0);
   const nodeMemPct = nodeMemTotal > 0 ? Math.min(100, (nodeMemUsed / nodeMemTotal) * 100) : 0;
   const guestCount = (overview?.resources || []).filter((r) => r.type === 'qemu' || r.type === 'lxc').length;
+  const shellAlerts = (automation?.alerts || [])
+    .filter((a: any) => !a.resolvedAt && !a.acknowledgedAt)
+    .map((a: any) => ({
+      id: a.id,
+      title: `${String(a.metric || 'Alert').toUpperCase()} high${a.node ? ` on ${a.node}` : ''}`,
+      detail: a.message || (a.target ? `${a.target}: ${Math.round(Number(a.value || 0))}% (limit ${a.threshold}%)` : `${Math.round(Number(a.value || 0))}% (limit ${a.threshold}%)`),
+      severity: 'warning' as const,
+    }));
 
   return (
     <ErrorBoundary>
@@ -403,6 +423,10 @@ export default function App() {
         density={density}
         cpuPct={nodeCpuPct}
         memPct={nodeMemPct}
+        alerts={shellAlerts}
+        updateAvailable={Boolean(updateInfo?.updateAvailable)}
+        latestVersion={updateInfo?.latestVersion || ''}
+        onAcknowledgeAlert={acknowledgeAlert}
         onChangeSurface={setSurface}
         onChangeAccent={setAccent}
         onChangeDensity={setDensity}
@@ -459,6 +483,7 @@ export default function App() {
           <AppsView
             status={status}
             bookmarks={bookmarks}
+            dockerContainers={dockerContainers}
             onReloadBookmarks={loadBookmarks}
             toast={toast}
             confirm={confirm}

@@ -127,19 +127,20 @@ export function OperationsView({
   }, [tab, primaryNode]);
 
   const activeAlerts = (automation?.alerts || []).filter((a: any) => !a.resolvedAt && !a.acknowledgedAt);
+  const showPbs = Boolean(status?.pbsConfigured || status?.demo || tab === 'pbs');
 
   return (
     <div className="space-y-6 animate-in">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-cyan-400 mb-1">
+          <div className="font-mono text-[11px] uppercase tracking-[0.14em] accent-text mb-1">
             Infrastructure Control
           </div>
-          <h1 className="text-3xl font-bold tracking-tight">
-            Operations<span className="text-cyan-400">.</span>
+          <h1 className="text-3xl font-semibold tracking-tight">
+            Operations
           </h1>
           <p className="text-sm text-[var(--text-muted)] mt-1">
-            Snapshots, backups, retention review, automation, firewall, SDN, PBS, and audit logs.
+            Backups, automatic schedules, server health, and activity history.
           </p>
         </div>
         <Button variant="secondary" size="sm" onClick={onRefresh}>
@@ -152,10 +153,10 @@ export function OperationsView({
         onChange={onTabChange}
         tabs={[
           { id: 'backups', label: 'Backups' },
-          { id: 'automation', label: 'Automation', badge: activeAlerts.length || automation?.policies?.length || undefined },
-          { id: 'system', label: 'System & Network' },
-          { id: 'pbs', label: 'Backup Server (PBS)' },
-          { id: 'audit', label: 'Audit Log' },
+          { id: 'automation', label: 'Schedules', badge: activeAlerts.length || automation?.policies?.length || undefined },
+          { id: 'system', label: 'Server Health' },
+          ...(showPbs ? [{ id: 'pbs' as OpsTab, label: 'Backup Server' }] : []),
+          { id: 'audit', label: 'History' },
         ]}
       />
 
