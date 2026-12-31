@@ -32,6 +32,17 @@ describe('ActivityView', () => {
     expect(screen.queryByText('Running')).not.toBeInTheDocument();
   });
 
+  it('says why the task list is empty when Proxmox refuses it', () => {
+    render(
+      <ActivityView
+        overview={{ connected: true, nodes: [], resources: [], tasks: [], tasksError: 'Proxmox API error: HTTP 403', fetchedAt: '' }}
+        toast={() => {}}
+      />
+    );
+    expect(screen.getByText("Can't read the task list")).toBeInTheDocument();
+    expect(screen.getByText('Proxmox API error: HTTP 403')).toBeInTheDocument();
+  });
+
   it('does not claim there are no tasks before Proxmox has answered', () => {
     render(<ActivityView overview={null} toast={() => {}} />);
     expect(screen.queryByText('No tasks recorded')).not.toBeInTheDocument();

@@ -263,6 +263,11 @@ export function upsRuntimeMinutes(watts: number, cfg: PowerConfig): number {
   return Math.round((usableWh / (watts + UPS_OVERHEAD_WATTS)) * 60);
 }
 
+/** Proxmox sends no CPU figure for an offline node, or when the API token may not read it. */
+export function hasCpuReading(node?: ProxmoxNode | null): boolean {
+  return (node?.details?.cpu ?? node?.cpu) != null;
+}
+
 export function nodeCpuPercent(node?: ProxmoxNode | null): number {
   const value = node?.details?.cpu ?? node?.cpu;
   return clamp(num(value) * 100, 0, 100);

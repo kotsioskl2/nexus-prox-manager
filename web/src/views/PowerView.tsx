@@ -23,7 +23,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { cn, pickPrimaryNode } from '../lib/format';
+import { cn, pickPrimaryNode, withGaps } from '../lib/format';
 import {
   DAYS_PER_MONTH,
   DEFAULT_POWER_CONFIG,
@@ -34,6 +34,7 @@ import {
   estimateWallWatts,
   formatRateEur,
   formatTariffMonth,
+  hasCpuReading,
   isTariffOutdated,
   nodeCpuPercent,
   runningHours,
@@ -92,7 +93,7 @@ export function PowerView({
   const node = pickPrimaryNode(overview?.nodes);
   const { day, average } = useCpuHistory(node?.node);
   const measured = cfg.mode === 'measured';
-  const ready = measured || Boolean(node);
+  const ready = measured || hasCpuReading(node);
   const show = (text: string) => (ready ? text : '—');
 
   const liveCpuPct = nodeCpuPercent(node);
@@ -108,15 +109,13 @@ export function PowerView({
 
   const powerSeries = useMemo(
     () =>
-      day
-        .filter((s) => s.cpuPercent != null)
-        .map((s) => ({
-          label: new Date(s.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          watts: estimateWallWatts(Number(s.cpuPercent), cfg),
-        })),
+      withGaps(day.filter((s) => s.cpuPercent != null)).map((s) => ({
+        label: new Date(s.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        watts: 'cpuPercent' in s ? estimateWallWatts(Number(s.cpuPercent), cfg) : null,
+      })),
     [day, cfg]
   );
-  const dayWatts = powerSeries.map((p) => p.watts);
+  const dayWatts = powerSeries.map((p) => p.watts).filter((w) => w !== null);
 
   const yearlyKgCo2 = (cost.yearlyKwh * Math.max(0, Number(cfg.carbonGPerKwh) || 0)) / 1000;
   const upsMinutes = upsRuntimeMinutes(liveWatts, cfg);

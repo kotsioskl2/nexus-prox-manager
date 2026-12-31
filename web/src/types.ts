@@ -107,6 +107,8 @@ export interface OverviewResponse {
   nodes: ProxmoxNode[];
   resources: ProxmoxResource[];
   tasks: ProxmoxTask[];
+  /** Why the task list is empty, when Proxmox refused it. */
+  tasksError?: string;
   fetchedAt: string;
   demo?: boolean;
 }

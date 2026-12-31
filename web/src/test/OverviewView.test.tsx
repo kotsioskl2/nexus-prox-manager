@@ -154,6 +154,14 @@ describe('OverviewView', () => {
     expect(screen.getByText('Check token ACLs')).toBeInTheDocument();
   });
 
+  it('shows no processor or power figures when Proxmox sends none', async () => {
+    fakeNexus({ '/api/nodes/pve/rrd?timeframe=month': { body: {} }, '/api/nodes/pve/rrd?timeframe=day': { body: {} } });
+    render(view({ overview: { ...overview(), nodes: [{ node: 'pve', status: 'online', details: null }] } }));
+    await screen.findByText('Up to date');
+    expect(screen.getByText('Processor').closest('section')).toHaveTextContent('—CPU');
+    expect(screen.getByText('Est. power').closest('button')).toHaveTextContent('Est. power—');
+  });
+
   it('colours failed tasks red', async () => {
     fakeNexus();
     render(view());

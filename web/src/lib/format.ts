@@ -113,3 +113,19 @@ export function taskTone(status: unknown): TaskTone {
 export function cn(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(' ');
 }
+
+/**
+ * Proxmox leaves out the time a server was off. Add empty points there, so a chart shows a gap
+ * instead of a line drawn straight across it.
+ */
+export function withGaps<T extends { time: number }>(samples: T[]): (T | { time: number })[] {
+  const steps = samples.slice(1).map((s, i) => s.time - samples[i].time).sort((a, b) => a - b);
+  const step = steps[Math.floor(steps.length / 2)];
+  if (!(step > 0)) return samples;
+  return samples.flatMap((sample, i) => {
+    const before = i ? samples[i - 1].time : sample.time;
+    const missing = Math.round((sample.time - before) / step) - 1;
+    if (missing < 2) return [sample]; // one late reading is not an outage
+    return [...Array.from({ length: Math.min(missing, 1000) }, (_, k) => ({ time: before + (k + 1) * step })), sample];
+  });
+}

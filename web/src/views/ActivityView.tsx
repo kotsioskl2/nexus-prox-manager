@@ -116,7 +116,16 @@ export function ActivityView({
           <div className="p-6">
             <EmptyState
               icon={<Activity className="w-6 h-6" />}
-              title={!overview ? 'No data from Proxmox yet' : query.trim() ? 'No matching tasks' : 'No tasks recorded'}
+              title={
+                !overview
+                  ? 'No data from Proxmox yet'
+                  : overview.tasksError
+                  ? "Can't read the task list"
+                  : query.trim()
+                  ? 'No matching tasks'
+                  : 'No tasks recorded'
+              }
+              description={overview?.tasksError}
             />
           </div>
         )}

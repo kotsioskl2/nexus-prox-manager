@@ -523,8 +523,16 @@ test('Proxmox 9 payloads (src/proxmox.js)', { skip: OPENSSL_SKIP }, async (t) =>
     '/dev/sdc': { type: 'text', health: 'OK', text: '\nCurrent Drive Temperature:     35 C\nDrive Trip Temperature:        60 C\n' },
     '/dev/sdd': { type: 'ata', health: 'PASSED', attributes: [{ id: '  9', name: 'Power_On_Hours', raw: '21034' }] },
   };
+  const upid = 'UPID:pve1:0000AAAA:00000001:00000001:vzdump::root@pam:';
+  const logLines = Array.from({ length: 450 }, (_, i) => ({ n: i + 1, t: i === 449 ? 'TASK ERROR: job errors' : `line ${i + 1}` }));
   const mock = await listenHttps({ key: certs.key, cert: certs.cert }, (req, res) => {
     const { pathname, searchParams } = new URL(req.url || '/', 'https://127.0.0.1');
+    if (/^\/api2\/json\/nodes\/pve\d\/tasks$/.test(pathname)) { res.writeHead(403); return res.end('{"data":null}'); }
+    if (pathname.endsWith('/log')) {
+      const first = Number(searchParams.get('start') || 0);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ data: logLines.slice(first, first + Number(searchParams.get('limit'))), total: logLines.length }));
+    }
     const day = searchParams.get('timeframe') === 'day';
     const data = {
       '/nodes': [{ node: 'pve3', status: 'online' }, { node: 'pve1', status: 'online' }, { node: 'pve2', status: 'offline' }],
@@ -540,21 +548,33 @@ test('Proxmox 9 payloads (src/proxmox.js)', { skip: OPENSSL_SKIP }, async (t) =>
   try {
     const run = await runModuleAsync(`
       import * as pve from './src/proxmox.js';
-      const [overview, node, guest, storage, empty, inventory] = await Promise.all([
+      const [overview, node, guest, storage, empty, inventory, task] = await Promise.all([
         pve.getOverview(),
         pve.getNodeRrd({ node: 'pve1', timeframe: 'day' }),
         pve.getResourceRrd({ node: 'pve1', type: 'qemu', vmid: 105, timeframe: 'day' }),
         pve.getStorageRrd({ node: 'pve1', storage: 'local', timeframe: 'day' }),
         pve.getNodeRrd({ node: 'pve1', timeframe: 'hour' }),
         pve.getNodeInventory('pve1'),
+        pve.getTaskDetails({ node: 'pve1', upid: '${upid}' }),
       ]);
-      process.stdout.write(JSON.stringify({ overview, node, guest, storage, empty, inventory }));
+      process.stdout.write(JSON.stringify({ overview, node, guest, storage, empty, inventory, task }));
     `, cleanConfigEnv({ APP_MODE: 'live', PVE_URL: mock.url, PVE_TOKEN_ID: TEST_PVE_TOKEN_ID, PVE_TOKEN_SECRET: TEST_PVE_TOKEN_SECRET, PVE_CA_FILE: certs.certPath }));
     assert.equal(run.status, 0, run.stderr);
     const out = JSON.parse(run.stdout);
 
     await t.test('the overview sorts nodes by name', () => {
       assert.deepEqual(out.overview.nodes.map((n) => n.node), ['pve1', 'pve2', 'pve3']);
+    });
+
+    await t.test('a refused task list says so instead of looking empty', () => {
+      assert.deepEqual(out.overview.tasks, []);
+      assert.equal(out.overview.tasksError, 'Proxmox API error: HTTP 403');
+    });
+
+    await t.test('a long task log keeps its end, where the result is', () => {
+      assert.equal(out.task.log.length, 201);
+      assert.equal(out.task.log[0].t, '… 250 earlier lines are not shown');
+      assert.equal(out.task.log.at(-1).t, 'TASK ERROR: job errors');
     });
 
     const minuteOf = (sample) => (sample.time / 1000 - start) / 60;

@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { formatBytes } from '../lib/format';
+import { formatBytes, withGaps } from '../lib/format';
 import type { RrdSample } from '../types';
 
 const num = (v: unknown): number | null =>
@@ -35,20 +35,15 @@ export function CpuMemoryChart({
   const cpuGradId = `nxCpuGrad-${uid}`;
   const memGradId = `nxMemGrad-${uid}`;
 
-  const data = samples
-    .map((s) => {
-      const t = num(s.time);
-      if (t === null) return null;
-      const cpuVal = num(s.cpuPercent);
-      const memVal = num(s.memoryPercent);
-      return {
-        time: t,
-        label: formatTick(t, timeframe),
-        cpu: cpuVal !== null ? Number(cpuVal.toFixed(1)) : null,
-        memory: memVal !== null ? Number(memVal.toFixed(1)) : null,
-      };
-    })
-    .filter((d): d is NonNullable<typeof d> => d !== null);
+  const data = withGaps(samples.filter((s) => num(s.time) !== null)).map((s: Partial<RrdSample> & { time: number }) => {
+    const cpuVal = num(s.cpuPercent);
+    const memVal = num(s.memoryPercent);
+    return {
+      label: formatTick(s.time, timeframe),
+      cpu: cpuVal !== null ? Number(cpuVal.toFixed(1)) : null,
+      memory: memVal !== null ? Number(memVal.toFixed(1)) : null,
+    };
+  });
 
   if (data.length < 2) {
     return (
@@ -97,8 +92,8 @@ export function CpuMemoryChart({
             }}
             formatter={(value: any, name: any) => [`${value ?? '—'}%`, name === 'cpu' ? 'CPU' : 'Memory']}
           />
-          <Area type="monotone" dataKey="cpu" stroke="var(--accent)" strokeWidth={1.9} fill={`url(#${cpuGradId})`} dot={false} connectNulls />
-          <Area type="monotone" dataKey="memory" stroke="var(--accent-2)" strokeWidth={1.9} fill={`url(#${memGradId})`} dot={false} connectNulls />
+          <Area type="monotone" dataKey="cpu" stroke="var(--accent)" strokeWidth={1.9} fill={`url(#${cpuGradId})`} dot={false} />
+          <Area type="monotone" dataKey="memory" stroke="var(--accent-2)" strokeWidth={1.9} fill={`url(#${memGradId})`} dot={false} />
         </AreaChart>
       </ResponsiveContainer>
     </div>
@@ -117,17 +112,10 @@ export function StorageAreaChart({
   const uid = useId().replace(/:/g, '');
   const diskGradId = `nxDiskGrad-${uid}`;
 
-  const data = samples
-    .map((s) => {
-      const t = num(s.time);
-      if (t === null) return null;
-      return {
-        label: formatTick(t, timeframe),
-        used: num(s.used),
-        total: num(s.total),
-      };
-    })
-    .filter((d): d is NonNullable<typeof d> => d !== null);
+  const data = withGaps(samples.filter((s) => num(s.time) !== null)).map((s: Partial<RrdSample> & { time: number }) => ({
+    label: formatTick(s.time, timeframe),
+    used: num(s.used),
+  }));
 
   if (data.length < 2) {
     return (
@@ -159,7 +147,7 @@ export function StorageAreaChart({
             tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
             axisLine={false}
             tickLine={false}
-            tickFormatter={(v) => formatBytes(v, 0)}
+            tickFormatter={(v) => formatBytes(v, 1)}
           />
           <Tooltip
             contentStyle={{
@@ -171,7 +159,7 @@ export function StorageAreaChart({
             }}
             formatter={(value: any) => [formatBytes(value), 'Used']}
           />
-          <Area type="monotone" dataKey="used" stroke="var(--accent)" strokeWidth={1.9} fill={`url(#${diskGradId})`} dot={false} connectNulls />
+          <Area type="monotone" dataKey="used" stroke="var(--accent)" strokeWidth={1.9} fill={`url(#${diskGradId})`} dot={false} />
         </AreaChart>
       </ResponsiveContainer>
     </div>

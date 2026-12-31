@@ -21,7 +21,7 @@ function getCaCert() {
   return cachedCaPem;
 }
 
-function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders = {} } = {}) {
+function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders = {}, includeEnvelope = false } = {}) {
   return new Promise((resolve, reject) => {
     const target = new URL(`/api2/json${path}`, config.pveUrl);
     const headers = {
@@ -65,7 +65,7 @@ function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders =
           const detail = parsed?.errors ? JSON.stringify(parsed.errors) : (parsed?.message || `HTTP ${response.statusCode}`);
           return reject(new Error(`Proxmox API error: ${detail}`));
         }
-        resolve(parsed.data);
+        resolve(includeEnvelope ? parsed : parsed.data);
       });
     });
     request.on('timeout', () => request.destroy(new Error('Timed out connecting to Proxmox.')));
@@ -108,18 +108,21 @@ export async function getOverview() {
   }));
   // Proxmox returns nodes in a random order on every request.
   nodeDetails.sort((a, b) => String(a.node).localeCompare(String(b.node)));
+  let tasksError = '';
   const tasksByNode = await Promise.all(nodeDetails.map(async (node) => {
     try {
       const tasks = await pveRequest(`/nodes/${safeNodeName(node.node)}/tasks?limit=8&source=all&start=0`);
       return (tasks || []).map(task => ({ ...task, node: node.node }));
-    } catch { return []; }
+    } catch (error) { tasksError ||= error.message; return []; }
   }));
+  const tasks = tasksByNode.flat().sort((a, b) => (b.starttime || 0) - (a.starttime || 0)).slice(0, 20);
   return {
     connected: true,
     version: await pveRequest('/version').catch(() => null),
     nodes: nodeDetails,
     resources: resources || [],
-    tasks: tasksByNode.flat().sort((a, b) => (b.starttime || 0) - (a.starttime || 0)).slice(0, 20),
+    tasks,
+    tasksError: tasks.length ? '' : tasksError, // an empty list must not look like "nothing happened"
     fetchedAt: new Date().toISOString(),
   };
 }
@@ -665,15 +668,19 @@ export async function createResourceSnapshot({ node, type, vmid, name, descripti
   return { task: data, accepted: true };
 }
 
+const TASK_LOG_LINES = 200;
+
 export async function getTaskDetails({ node, upid }) {
   const safeNode = safeNodeName(node);
   if (typeof upid !== 'string' || !/^UPID:[A-Za-z0-9+:.!_@-]{8,512}$/.test(upid)) throw new Error('Invalid task identifier.');
   const encoded = encodeURIComponent(upid);
-  const [status, log] = await Promise.all([
-    pveRequest(`/nodes/${safeNode}/tasks/${encoded}/status`),
-    pveRequest(`/nodes/${safeNode}/tasks/${encoded}/log?limit=200`),
-  ]);
-  return { status, log: Array.isArray(log) ? log : [] };
+  const readLog = start => pveRequest(`/nodes/${safeNode}/tasks/${encoded}/log?start=${start}&limit=${TASK_LOG_LINES}`, { includeEnvelope: true });
+  const [status, head] = await Promise.all([pveRequest(`/nodes/${safeNode}/tasks/${encoded}/status`), readLog(0)]);
+  // The end of a log says how the task went, so a long log loses its start instead.
+  const skipped = Math.max(0, Number(head.total || 0) - TASK_LOG_LINES);
+  const { data } = skipped ? await readLog(skipped) : head;
+  const log = Array.isArray(data) ? data : [];
+  return { status, log: skipped ? [{ n: 0, t: `… ${skipped} earlier lines are not shown` }, ...log] : log };
 }
 
 export async function runNodeBackup({ node, vmid, storage, mode = 'snapshot', compress = 'zstd' }) {

@@ -30,7 +30,7 @@ import {
   pickPrimaryNode,
   taskTone,
 } from '../lib/format';
-import { nodeCpuPercent } from '../lib/power';
+import { hasCpuReading, nodeCpuPercent } from '../lib/power';
 import { usePowerEstimate } from '../lib/usePower';
 import { CONNECTION_STYLE, type ConnectionState } from '../components/AppShell';
 import { CpuMemoryChart } from '../components/Charts';
@@ -112,6 +112,7 @@ export function OverviewView({
   const ctsRunning = cts.filter((c) => isRunning(c.status)).length;
   const conn = CONNECTION_STYLE[connection];
 
+  const cpuKnown = hasCpuReading(primaryNode);
   const cpuPct = nodeCpuPercent(primaryNode);
   const memUsed = Number(details.memory?.used ?? primaryNode?.mem ?? 0);
   const memTotal = Number(details.memory?.total ?? primaryNode?.maxmem ?? 0);
@@ -288,7 +289,7 @@ export function OverviewView({
           </div>
           <div className="flex items-baseline gap-2 mb-3">
             <span className="text-3xl font-semibold tracking-tight tabular-nums text-[var(--text)]">
-              {primaryNode ? `${Math.round(cpuPct)}%` : '—'}
+              {cpuKnown ? `${Math.round(cpuPct)}%` : '—'}
             </span>
             <span className="text-xs text-[var(--text-muted)]">CPU</span>
           </div>
@@ -368,7 +369,7 @@ export function OverviewView({
           <div className="min-w-0">
             <div className="text-[11px] text-[var(--text-soft)]">{power.measured ? 'Power (smart plug)' : 'Est. power'}</div>
             <div className="text-sm font-semibold text-[var(--text)] tabular-nums">
-              {primaryNode || power.measured
+              {cpuKnown || power.measured
                 ? `${power.watts.toFixed(1)} W${power.measured || connection !== 'online' ? '' : ' now'} · €${power.monthlyEur.toFixed(2)}/mo`
                 : '—'}
             </div>
@@ -633,7 +634,7 @@ export function OverviewView({
                 ))}
               </div>
             ) : (
-              <div className="text-xs text-[var(--text-muted)]">{overview ? 'No recent tasks.' : 'Nothing loaded yet.'}</div>
+              <div className="text-xs text-[var(--text-muted)]">{!overview ? 'Nothing loaded yet.' : overview.tasksError ? `Can't read the task list: ${overview.tasksError}` : 'No recent tasks.'}</div>
             )}
           </Card>
         </div>

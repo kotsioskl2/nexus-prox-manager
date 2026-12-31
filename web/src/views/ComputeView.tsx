@@ -231,7 +231,7 @@ export function ComputeView({
             aria-label="Sort guests"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as any)}
-            className="nexus-input !min-h-[38px] !py-1 !text-xs w-auto"
+            className="nexus-input !min-h-[38px] !py-1 !text-xs !w-auto shrink-0"
           >
             <option value="vmid">Sort: ID</option>
             <option value="name">Sort: Name</option>

@@ -10,7 +10,7 @@ import {
   type SurfaceTheme,
 } from './lib/theme';
 import { formatDateTime, isGuest, pickPrimaryNode } from './lib/format';
-import { nodeCpuPercent } from './lib/power';
+import { hasCpuReading, nodeCpuPercent } from './lib/power';
 import { AppShell, type ConnectionState } from './components/AppShell';
 import { CommandPalette } from './components/CommandPalette';
 import { LoginView } from './components/LoginView';
@@ -480,7 +480,7 @@ export default function App() {
         surface={surface}
         accent={accent}
         density={density}
-        cpuPct={nodeOnline ? nodeCpuPercent(primaryNode) : null}
+        cpuPct={hasCpuReading(primaryNode) ? nodeCpuPercent(primaryNode) : null}
         memPct={nodeMemPct}
         alerts={shellAlerts}
         updateAvailable={Boolean(updateInfo?.updateAvailable)}
