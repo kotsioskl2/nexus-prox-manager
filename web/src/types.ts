@@ -120,6 +120,19 @@ export interface RrdSample {
   usedPercent?: number | null;
 }
 
+/** Computed by the server from every raw Proxmox sample, before thinning them out for the chart. */
+export interface RrdSummary {
+  cpuAvgPercent: number | null;
+  cpuPeakPercent: number | null;
+  memoryAvgPercent: number | null;
+}
+
+export interface RrdResponse {
+  timeframe: string;
+  samples: RrdSample[];
+  summary?: RrdSummary;
+}
+
 export interface DiagnosticsCheck {
   id: string;
   label: string;
@@ -199,15 +212,7 @@ export interface AutomationResponse {
   policies: AutomationPolicy[];
   maintenanceWindows: MaintenanceWindow[];
   alerts: ThresholdAlert[];
-  metrics: {
-    at: string;
-    node?: string;
-    cpu?: number;
-    memoryPercent?: number;
-    memoryUsed?: number;
-    memoryTotal?: number;
-    uptime?: number;
-  }[];
+  metrics?: { at: string; node?: string; cpu?: number; memoryPercent?: number }[];
   webhookConfigured?: boolean;
   webhookFormat?: string;
   thresholds?: { cpu?: number; memory?: number; storage?: number };

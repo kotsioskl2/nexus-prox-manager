@@ -81,6 +81,35 @@ export function isRunning(status: unknown): boolean {
   return String(status || '').toLowerCase() === 'running';
 }
 
+type GuestLike = { type?: string; template?: number | string };
+export function isTemplate(resource: GuestLike): boolean {
+  return Number(resource.template) === 1;
+}
+
+/** VMs and containers that can actually run; templates are only blueprints. */
+export function isGuest(resource: GuestLike): boolean {
+  return (resource.type === 'qemu' || resource.type === 'lxc') && !isTemplate(resource);
+}
+
+/** The node the dashboard describes: the first one that is online. */
+export function pickPrimaryNode<T extends { status?: string }>(nodes: T[] | null | undefined): T | undefined {
+  return nodes?.find((n) => String(n.status || '').toLowerCase() === 'online') || nodes?.[0];
+}
+
+/** False for storage Proxmox cannot reach right now (e.g. a NAS that is switched off). */
+export function isStorageAvailable(s: { status?: string; maxdisk?: number; total?: number }): boolean {
+  return (!s.status || s.status === 'available') && Number(s.maxdisk ?? s.total ?? 0) > 0;
+}
+
+export type TaskTone = 'cyan' | 'green' | 'amber' | 'red';
+/** Same rule as Proxmox's own UI: a finished task is OK, "WARNINGS: n", or failed. */
+export function taskTone(status: unknown): TaskTone {
+  const s = String(status || '').trim();
+  if (!s || /^running$/i.test(s)) return 'cyan';
+  if (s === 'OK') return 'green';
+  return /^WARNINGS/i.test(s) ? 'amber' : 'red';
+}
+
 export function cn(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(' ');
 }

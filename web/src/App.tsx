@@ -461,7 +461,7 @@ export default function App() {
           <DockerView onContainersCount={setDockerCount} toast={toast} confirm={confirm} />
         )}
         {view === 'storage' && <StorageView overview={overview} />}
-        {view === 'power' && <PowerView overview={overview} automation={automation} toast={toast} />}
+        {view === 'power' && <PowerView overview={overview} toast={toast} />}
         {view === 'activity' && <ActivityView overview={overview} toast={toast} />}
         {view === 'operations' && (
           <OperationsView
