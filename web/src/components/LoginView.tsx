@@ -6,12 +6,17 @@ import { Button } from './ui';
 export function BrandMark({ size = 34 }: { size?: number }) {
   return (
     <div
-      style={{ width: size, height: size }}
-      className="shrink-0 rounded-[10px] border border-cyan-400/45 bg-gradient-to-br from-cyan-400/20 to-cyan-500/5 flex items-center justify-center gap-[3px] -rotate-6 shadow-[0_0_24px_rgba(34,211,238,0.12)]"
+      style={{
+        width: size,
+        height: size,
+        background: 'linear-gradient(135deg, var(--accent), var(--accent-2))',
+        boxShadow: 'var(--accent-shadow)',
+      }}
+      className="shrink-0 rounded-[11px] flex items-center justify-center gap-[3px] -rotate-3"
     >
-      <span className="w-[3px] h-[13px] rounded-full bg-cyan-300 -skew-y-12" />
-      <span className="w-[3px] h-[18px] rounded-full bg-cyan-400/80 -skew-y-12" />
-      <span className="w-[3px] h-[9px] rounded-full bg-cyan-400/50 -skew-y-12" />
+      <span className="w-[3px] h-[13px] rounded-full bg-white/95 -skew-y-12" />
+      <span className="w-[3px] h-[17px] rounded-full bg-white/80 -skew-y-12" />
+      <span className="w-[3px] h-[9px] rounded-full bg-white/60 -skew-y-12" />
     </div>
   );
 }
@@ -65,7 +70,13 @@ export function LoginView({
 
   return (
     <div className="min-h-screen flex items-center justify-center p-4 sm:p-6 bg-[var(--bg)] relative overflow-hidden">
-      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(700px_420px_at_50%_15%,rgba(34,211,238,0.12),transparent_65%)]" />
+      <div
+        className="pointer-events-none fixed inset-0"
+        style={{
+          background:
+            'radial-gradient(760px 440px at 50% 10%, var(--glow-1), transparent 65%), radial-gradient(520px 360px at 80% 90%, var(--glow-2), transparent 65%)',
+        }}
+      />
       <form
         onSubmit={submit}
         className="relative z-10 w-full max-w-[420px] nexus-card p-7 sm:p-8 border-[var(--border-strong)] shadow-[0_32px_96px_rgba(0,0,0,0.55)] animate-in"

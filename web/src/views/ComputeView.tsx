@@ -39,25 +39,35 @@ export function ComputeView({
   confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
 }) {
   const [filter, setFilter] = useState<'all' | 'qemu' | 'lxc' | 'running' | 'stopped'>('all');
+  const [sortBy, setSortBy] = useState<'vmid' | 'name' | 'cpu' | 'ram' | 'status'>('vmid');
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [activeTask, setActiveTask] = useState<{ node: string; upid: string; title: string } | null>(null);
   const [busyGuestKey, setBusyGuestKey] = useState<string | null>(null);
 
   const allGuests = (overview?.resources || []).filter((r) => r.type === 'qemu' || r.type === 'lxc');
-  const filtered = allGuests.filter((g) => {
-    if (filter === 'qemu' && g.type !== 'qemu') return false;
-    if (filter === 'lxc' && g.type !== 'lxc') return false;
-    if (filter === 'running' && !isRunning(g.status)) return false;
-    if (filter === 'stopped' && isRunning(g.status)) return false;
-    const q = query.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      String(g.name || '').toLowerCase().includes(q) ||
-      String(g.vmid || '').includes(q) ||
-      String(g.node || '').toLowerCase().includes(q)
-    );
-  });
+  const filtered = allGuests
+    .filter((g) => {
+      if (filter === 'qemu' && g.type !== 'qemu') return false;
+      if (filter === 'lxc' && g.type !== 'lxc') return false;
+      if (filter === 'running' && !isRunning(g.status)) return false;
+      if (filter === 'stopped' && isRunning(g.status)) return false;
+      const q = query.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        String(g.name || '').toLowerCase().includes(q) ||
+        String(g.vmid || '').includes(q) ||
+        String(g.node || '').toLowerCase().includes(q) ||
+        String((g as any).tags || '').toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      if (sortBy === 'name') return String(a.name || '').localeCompare(String(b.name || ''));
+      if (sortBy === 'cpu') return Number(b.cpu || 0) - Number(a.cpu || 0);
+      if (sortBy === 'ram') return pct(b.mem, b.maxmem) - pct(a.mem, a.maxmem);
+      if (sortBy === 'status') return Number(isRunning(b.status)) - Number(isRunning(a.status));
+      return Number(a.vmid || 0) - Number(b.vmid || 0);
+    });
 
   async function powerAction(guest: ProxmoxResource, action: 'start' | 'shutdown' | 'reboot') {
     const label = action === 'start' ? 'Start' : action === 'reboot' ? 'Reboot' : 'Shut down';
@@ -139,14 +149,28 @@ export function ComputeView({
             </button>
           ))}
         </div>
-        <div className="relative md:w-72">
-          <Search className="w-4 h-4 text-[var(--text-soft)] absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search name, ID, or node…"
-            className="nexus-input !pl-9 !min-h-[38px]"
-          />
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="Sort guests"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as any)}
+            className="nexus-input !min-h-[38px] !py-1 !text-xs w-auto"
+          >
+            <option value="vmid">Sort: ID</option>
+            <option value="name">Sort: Name</option>
+            <option value="cpu">Sort: CPU %</option>
+            <option value="ram">Sort: RAM %</option>
+            <option value="status">Sort: Running</option>
+          </select>
+          <div className="relative md:w-64 flex-1">
+            <Search className="w-4 h-4 text-[var(--text-soft)] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search name, ID, tag…"
+              className="nexus-input !pl-9 !min-h-[38px]"
+            />
+          </div>
         </div>
       </div>
 
@@ -190,6 +214,23 @@ export function ComputeView({
                   </div>
                   <Badge tone={running ? 'green' : 'slate'}>{running ? 'Running' : g.status || 'Stopped'}</Badge>
                 </button>
+
+                {String((g as any).tags || '').trim() && (
+                  <div className="flex flex-wrap gap-1.5 -mt-1">
+                    {String((g as any).tags)
+                      .split(/[;,\s]+/)
+                      .filter(Boolean)
+                      .slice(0, 4)
+                      .map((tag) => (
+                        <span
+                          key={tag}
+                          className="text-[10px] font-mono px-2 py-0.5 rounded-full accent-pill"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-3 gap-3 text-xs tabular-nums">
                   <div>
@@ -300,6 +341,10 @@ function GuestDetailDrawer({
   const [cloneBusy, setCloneBusy] = useState(false);
   const [rollbackBusy, setRollbackBusy] = useState<string | null>(null);
   const [drawerTask, setDrawerTask] = useState<{ node: string; upid: string; title: string } | null>(null);
+  const [editDesc, setEditDesc] = useState('');
+  const [editTags, setEditTags] = useState('');
+  const [editOnboot, setEditOnboot] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
 
   useEffect(() => {
     if (!guest) return;
@@ -311,7 +356,12 @@ function GuestDetailDrawer({
     setDetail(null);
     api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/details`)
       .then((res) => {
-        if (!cancelled) setDetail(res);
+        if (!cancelled) {
+          setDetail(res);
+          setEditDesc(String(res?.config?.description || ''));
+          setEditTags(String(res?.config?.tags || ''));
+          setEditOnboot(res?.config?.onboot === 1 || res?.config?.onboot === true || res?.config?.onboot === '1');
+        }
       })
       .catch((err) => {
         if (!cancelled) toast(err.message, 'error');
@@ -347,6 +397,33 @@ function GuestDetailDrawer({
   const snapshots: any[] = Array.isArray(detail?.snapshots)
     ? detail.snapshots.filter((s: any) => s.name && s.name !== 'current')
     : [];
+
+  async function saveGuestSettings(e: React.FormEvent) {
+    e.preventDefault();
+    if (!guest || settingsBusy) return;
+    setSettingsBusy(true);
+    try {
+      await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/settings`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          description: editDesc,
+          tags: editTags,
+          onboot: editOnboot,
+        }),
+      });
+      toast('Guest settings updated.');
+      const refreshed = await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/details`);
+      setDetail(refreshed);
+      setEditDesc(String(refreshed?.config?.description || ''));
+      setEditTags(String(refreshed?.config?.tags || ''));
+      setEditOnboot(refreshed?.config?.onboot === 1 || refreshed?.config?.onboot === true || refreshed?.config?.onboot === '1');
+      onRefresh();
+    } catch (err: any) {
+      toast(err.message, 'error');
+    } finally {
+      setSettingsBusy(false);
+    }
+  }
 
   async function createSnap(e: React.FormEvent) {
     e.preventDefault();
@@ -484,11 +561,42 @@ function GuestDetailDrawer({
               </div>
             )}
 
-            {cfg.description && (
-              <div className="p-3.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs text-[var(--text-muted)] whitespace-pre-wrap">
-                {String(cfg.description)}
+            <form onSubmit={saveGuestSettings} className="space-y-3 p-4 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="font-mono text-[11px] uppercase tracking-[0.12em] accent-text">
+                  Guest settings
+                </h4>
+                <label className="inline-flex items-center gap-2 text-xs text-[var(--text)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={editOnboot}
+                    onChange={(e) => setEditOnboot(e.target.checked)}
+                    className="rounded accent-[var(--accent)]"
+                  />
+                  Start at boot
+                </label>
               </div>
-            )}
+              <Field label="Tags" hint="Separate with semicolons, commas, or spaces (letters, numbers, ., _, -).">
+                <input
+                  className="nexus-input !text-xs font-mono"
+                  placeholder="homelab;production;docker"
+                  value={editTags}
+                  onChange={(e) => setEditTags(e.target.value)}
+                />
+              </Field>
+              <Field label="Notes / description">
+                <textarea
+                  className="nexus-input min-h-[76px] text-xs"
+                  placeholder="Add notes about what runs on this guest…"
+                  maxLength={1000}
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                />
+              </Field>
+              <Button type="submit" size="sm" variant="primary" disabled={settingsBusy}>
+                {settingsBusy ? 'Saving…' : 'Save settings'}
+              </Button>
+            </form>
           </div>
         ) : tab === 'perf' ? (
           <div className="space-y-4">

@@ -33,6 +33,10 @@ export interface StatusResponse {
   webhookFormat?: string;
   alertCpuThreshold: number;
   alertMemoryThreshold: number;
+  alertStorageThreshold?: number;
+  timezone?: string;
+  trustProxy?: boolean;
+  activeSessions?: number;
 }
 
 export interface NodeDetails {

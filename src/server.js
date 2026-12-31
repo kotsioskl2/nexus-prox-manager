@@ -5,12 +5,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config, validateConfig } from './config.js';
 import { collectDiagnostics } from './diagnostics.js';
-import { createSession, clearSessionCookie, destroySession, isAuthenticated, verifyPassword } from './auth.js';
+import { createSession, clearSessionCookie, destroySession, isAuthenticated, verifyPassword, revokeAllSessions, sessionStats } from './auth.js';
 import { demoOverview } from './demo.js';
 import { getPbsInventory, getPbsTaskDetail, normalizePbsTaskDetail } from './pbs.js';
-import { getOverview, getClusterHealth, performPowerAction, testConnection, getNodeInventory, getNodeMaintenance, getNodeFirewallInventory, getNodeSdnInventory, getNodeRrd, getStorageRrd, getResourceRrd, getResourceDetails, createResourceSnapshot, getTaskDetails, runNodeBackup, rollbackResourceSnapshot, cloneResource, validateCloneInput, listNodeBackups, restoreGuestBackup, validateRestoreInput, getRestorePreflight, getProvisioningCatalog, validateCreateGuestInput, createGuest, getBackupPreflight, createGuestTermproxy, createGuestVncProxy, restorePbsSnapshot, validatePbsRestoreInput } from './proxmox.js';
+import { getOverview, getClusterHealth, performPowerAction, testConnection, getNodeInventory, getNodeMaintenance, getNodeFirewallInventory, getNodeSdnInventory, getNodeRrd, getStorageRrd, getResourceRrd, getResourceDetails, validateResourceSettings, updateResourceSettings, createResourceSnapshot, getTaskDetails, runNodeBackup, rollbackResourceSnapshot, cloneResource, validateCloneInput, listNodeBackups, restoreGuestBackup, validateRestoreInput, getRestorePreflight, getProvisioningCatalog, validateCreateGuestInput, createGuest, getBackupPreflight, createGuestTermproxy, createGuestVncProxy, restorePbsSnapshot, validatePbsRestoreInput } from './proxmox.js';
 import { recordAudit, getAudit } from './audit.js';
-import { getDockerStatus, listDockerContainers, getDockerContainerDetails, performDockerAction, getDockerContainerLogs, listDockerImages, getDockerMaintenance, listDockerImageUpdates, validateDockerContainerConfiguration, updateDockerContainerConfiguration } from './docker.js';
+import { getDockerStatus, listDockerContainers, getDockerContainerDetails, performDockerAction, getDockerContainerLogs, streamDockerContainerLogs, listDockerImages, getDockerMaintenance, listDockerImageUpdates, validateDockerContainerConfiguration, updateDockerContainerConfiguration } from './docker.js';
 import { listComposeProjects, inspectComposeProject, runComposeProject, listComposeUpdateHistory } from './compose.js';
 import { planBackupRetention, buildRestorePreflight } from './backup-lifecycle.js';
 import { proxyGuestTerminal, proxyGuestVnc } from './console-proxy.js';
@@ -36,7 +36,16 @@ const GUEST_CONSOLE_SESSION_TTL_MS = 8000;
 const GUEST_CONSOLE_SESSION_LIMIT = 8;
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 8;
-function loginKey(req) { return String(req.socket.remoteAddress || 'unknown'); }
+function loginKey(req) {
+  const remote = String(req.socket.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+  const trust = config.trustProxy;
+  if (trust && (trust === true || (Array.isArray(trust) && trust.includes(remote)))) {
+    const xff = String(req.headers['x-forwarded-for'] || '');
+    const first = xff.split(',')[0]?.trim().replace(/^::ffff:/, '');
+    if (first && /^[0-9a-fA-F:.]{3,45}$/.test(first)) return first;
+  }
+  return remote;
+}
 function pruneLoginAttempts(now = Date.now()) {
   for (const [key, entry] of loginAttempts) if (entry.until <= now) loginAttempts.delete(key);
   // Bound memory use even if requests arrive from many distinct source addresses.
@@ -185,6 +194,15 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie() });
   }
 
+  if (pathname === '/api/auth/logout-all' && req.method === 'POST') {
+    if (!isAuthenticated(req)) return sendJson(res, 401, { error: 'Authentication required.' });
+    if (!config.demo && !sameOrigin(req)) return sendJson(res, 403, { error: 'A valid same-origin Origin header is required.' });
+    if (config.demo) return sendJson(res, 200, { ok: true, demo: true, revoked: 0, activeSessions: 1 });
+    const { revoked, cookie } = revokeAllSessions({ keepCurrent: true });
+    recordAudit({ action: 'auth.logout-all', target: config.authUser, outcome: 'accepted', detail: `Revoked ${revoked} session(s); issued fresh session.` });
+    return sendJson(res, 200, { ok: true, revoked, activeSessions: sessionStats() }, { 'Set-Cookie': cookie });
+  }
+
   if (pathname.startsWith('/api/')) {
     if (!isAuthenticated(req)) return sendJson(res, 401, { error: 'Authentication required.' });
     if (!config.demo && req.method !== 'GET' && !sameOrigin(req)) return sendJson(res, 403, { error: 'A valid same-origin Origin header is required.' });
@@ -210,6 +228,9 @@ const server = http.createServer(async (req, res) => {
         alertCpuThreshold: config.alertCpuThreshold,
         alertMemoryThreshold: config.alertMemoryThreshold,
         alertStorageThreshold: config.alertStorageThreshold,
+        timezone: config.timezone,
+        trustProxy: Boolean(config.trustProxy),
+        activeSessions: config.demo ? 1 : sessionStats(),
       });
     }
 
@@ -456,6 +477,57 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (pathname === '/api/import-state' && req.method === 'POST') {
+      try {
+        const body = await readJson(req);
+        const summary = {
+          bookmarks: { imported: 0, skipped: 0 },
+          backupPolicies: { imported: 0, skipped: 0 },
+          maintenanceWindows: { imported: 0, skipped: 0 },
+        };
+        if (Array.isArray(body.bookmarks)) {
+          const existingUrls = new Set(listBookmarks().map(b => b.url));
+          for (const raw of body.bookmarks.slice(0, 50)) {
+            try {
+              const candidateUrl = new URL(String(raw?.url || '')).toString();
+              if (existingUrls.has(candidateUrl)) { summary.bookmarks.skipped++; continue; }
+              createBookmark(raw);
+              existingUrls.add(candidateUrl);
+              summary.bookmarks.imported++;
+            } catch { summary.bookmarks.skipped++; }
+          }
+        }
+        if (Array.isArray(body.backupPolicies)) {
+          const existingKeys = new Set(listBackupPolicies().map(p => `${p.node}|${p.vmid}|${p.storage}|${p.time}|${(p.days || []).join(',')}`));
+          for (const raw of body.backupPolicies.slice(0, 50)) {
+            try {
+              const key = `${raw?.node}|${raw?.vmid}|${raw?.storage}|${raw?.time}|${[...new Set((Array.isArray(raw?.days) ? raw.days : []).map(Number))].sort().join(',')}`;
+              if (existingKeys.has(key)) { summary.backupPolicies.skipped++; continue; }
+              createBackupPolicy(raw);
+              existingKeys.add(key);
+              summary.backupPolicies.imported++;
+            } catch { summary.backupPolicies.skipped++; }
+          }
+        }
+        if (Array.isArray(body.maintenanceWindows)) {
+          const existingWins = new Set(listMaintenanceWindows().map(w => `${w.node}|${w.label}|${w.startAt}`));
+          for (const raw of body.maintenanceWindows.slice(0, 50)) {
+            try {
+              const key = `${raw?.node}|${String(raw?.label || '').trim()}|${new Date(Date.parse(raw?.startAt || '')).toISOString()}`;
+              if (existingWins.has(key)) { summary.maintenanceWindows.skipped++; continue; }
+              createMaintenanceWindow(raw);
+              existingWins.add(key);
+              summary.maintenanceWindows.imported++;
+            } catch { summary.maintenanceWindows.skipped++; }
+          }
+        }
+        recordAudit({ action: 'state.import', target: 'settings', outcome: 'accepted', detail: `Bookmarks +${summary.bookmarks.imported}, policies +${summary.backupPolicies.imported}, windows +${summary.maintenanceWindows.imported}` });
+        return sendJson(res, 200, { ok: true, summary });
+      } catch (error) {
+        return sendJson(res, error.statusCode || 400, { error: error.message });
+      }
+    }
+
     if (pathname === '/api/bookmarks' && req.method === 'GET') {
       return sendJson(res, 200, { bookmarks: listBookmarks() });
     }
@@ -681,12 +753,50 @@ const server = http.createServer(async (req, res) => {
         } else {
           result = await updateDockerContainerConfiguration({ ...body, id });
         }
-        recordAudit({ action: 'docker.configuration.update', target: result.name || id, outcome: config.demo ? 'simulated' : 'accepted', detail: `Memory ${validated.memoryLimitMb} MB; CPU ${validated.cpuLimit} cores; restart ${validated.restartPolicy}` });
+        recordAudit({ action: 'docker.configuration.update', target: result.name || id, outcome: config.demo ? 'simulated' : 'accepted', detail: `Memory ${Math.round(validated.Memory / (1024 * 1024))} MB; CPU ${validated.NanoCpus / 1_000_000_000} cores; restart ${validated.RestartPolicy.Name}` });
         return sendJson(res, 200, result);
       } catch (error) {
         recordAudit({ action: 'docker.configuration.update', target: id, outcome: 'rejected', detail: error.message });
         return sendJson(res, 400, { error: error.message });
       }
+    }
+
+    const dockerLogsStreamMatch = pathname.match(/^\/api\/docker\/containers\/([a-zA-Z0-9_.-]+)\/logs\/stream$/);
+    if (dockerLogsStreamMatch && req.method === 'GET') {
+      const containerId = dockerLogsStreamMatch[1];
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.write(': connected\n\n');
+      const writeEvent = (event, data) => {
+        if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+      if (config.demo) {
+        writeEvent('log', { line: '[demo] live stream attached' });
+        let n = 1;
+        const timer = setInterval(() => writeEvent('log', { line: `[demo] ${new Date().toISOString()} heartbeat #${n++}` }), 2000);
+        const cap = setTimeout(() => { clearInterval(timer); if (!res.writableEnded) res.end(); }, 5 * 60 * 1000);
+        req.on('close', () => { clearInterval(timer); clearTimeout(cap); });
+        return;
+      }
+      const controller = new AbortController();
+      const cap = setTimeout(() => controller.abort(), 5 * 60 * 1000);
+      const keepAlive = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 20000);
+      const cleanup = () => { clearTimeout(cap); clearInterval(keepAlive); controller.abort(); };
+      req.on('close', cleanup);
+      streamDockerContainerLogs({
+        id: containerId,
+        tail: Number(url.searchParams.get('tail') || 80),
+        signal: controller.signal,
+        onLine: line => writeEvent('log', { line }),
+        onError: err => { writeEvent('stream-error', { error: err.message }); cleanup(); if (!res.writableEnded) res.end(); },
+        onClose: () => { writeEvent('done', {}); cleanup(); if (!res.writableEnded) res.end(); },
+      }).catch(err => { writeEvent('stream-error', { error: err.message }); cleanup(); if (!res.writableEnded) res.end(); });
+      return;
     }
 
     const dockerLogsMatch = pathname.match(/^\/api\/docker\/containers\/([a-zA-Z0-9_.-]+)\/logs$/);
@@ -818,6 +928,23 @@ const server = http.createServer(async (req, res) => {
         if (config.demo) return sendJson(res, 200, { node: nodeInventoryMatch[1], storage: [{ storage: 'local-lvm', content: 'images,rootdir', active: 1, type: 'lvmthin' }, { storage: 'local', content: 'backup,iso,vztmpl', active: 1, type: 'dir' }], network: [{ iface: 'vmbr0', type: 'bridge', active: true, autostart: true, method: 'static', address: '192.168.1.20/24', gateway: '192.168.1.1', bridgePorts: ['enp1s0'], vlanAware: true, vlanIds: '2-4094', mtu: 1500, comments: 'LAN bridge' }, { iface: 'enp1s0', type: 'eth', active: true, autostart: true, method: 'manual', mtu: 1500 }], services: [{ name: 'pveproxy', state: 'running' }, { name: 'pvedaemon', state: 'running' }, { name: 'pvestatd', state: 'running' }], disks: [{ dev: '/dev/nvme0n1', devpath: '/dev/nvme0n1', model: 'Samsung SSD 240 GB', size: 240057409536, type: 'ssd', health: 'unknown' }], rrd: [], errors: {}, demo: true });
         return sendJson(res, 200, await getNodeInventory(nodeInventoryMatch[1]));
       } catch (error) { return sendJson(res, 400, { error: error.message }); }
+    }
+
+    const guestSettingsMatch = pathname.match(/^\/api\/resources\/([a-zA-Z0-9._-]+)\/(qemu|lxc)\/(\d+)\/settings$/);
+    if (guestSettingsMatch && req.method === 'PATCH') {
+      const [, node, type, vmid] = guestSettingsMatch;
+      try {
+        const body = await readJson(req);
+        const validated = validateResourceSettings(body);
+        const result = config.demo
+          ? { accepted: true, node, type, vmid: Number(vmid), updated: validated, demo: true }
+          : await updateResourceSettings({ node, type, vmid, ...body });
+        recordAudit({ action: 'guest.settings.update', target: `${node}/${type}/${vmid}`, outcome: config.demo ? 'simulated' : 'accepted', detail: Object.keys(validated).join(', ') });
+        return sendJson(res, 200, result);
+      } catch (error) {
+        recordAudit({ action: 'guest.settings.update', target: `${node}/${type}/${vmid}`, outcome: 'rejected', detail: error.message });
+        return sendJson(res, error.statusCode || 400, { error: error.message });
+      }
     }
 
     const detailMatch = pathname.match(/^\/api\/resources\/([a-zA-Z0-9._-]+)\/(qemu|lxc)\/(\d+)\/details$/);

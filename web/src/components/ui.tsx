@@ -13,10 +13,9 @@ export function Button({
   size?: 'sm' | 'md' | 'lg';
 }) {
   const variants = {
-    primary:
-      'bg-cyan-400 text-slate-950 font-semibold hover:bg-cyan-300 shadow-[0_6px_22px_rgba(34,211,238,0.22)] border border-cyan-300/60',
+    primary: 'accent-btn font-semibold',
     secondary:
-      'bg-[var(--panel-2)] text-[var(--text)] border border-[var(--border-strong)] hover:border-cyan-400/40 hover:bg-cyan-400/5',
+      'bg-[var(--panel-2)] text-[var(--text)] border border-[var(--border-strong)] hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)]',
     danger:
       'bg-rose-500/90 text-white font-semibold hover:bg-rose-500 border border-rose-400/40',
     amber:
@@ -33,7 +32,7 @@ export function Button({
     <button
       {...props}
       className={cn(
-        'inline-flex items-center justify-center font-medium transition-all duration-150 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 whitespace-nowrap',
+        'inline-flex items-center justify-center font-medium transition-all duration-150 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] whitespace-nowrap',
         variants[variant],
         sizes[size],
         className
@@ -122,16 +121,16 @@ export function Meter({
   const safe = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
   const resolved = tone === 'slate' ? 'slate' : safe >= 90 ? 'red' : safe >= 75 ? 'amber' : tone;
   const bar = {
-    cyan: 'from-cyan-500 to-cyan-300',
-    green: 'from-emerald-500 to-emerald-300',
-    amber: 'from-amber-500 to-amber-300',
-    red: 'from-rose-500 to-rose-300',
-    slate: 'from-slate-500 to-slate-400',
+    cyan: 'accent-bar',
+    green: 'bg-gradient-to-r from-emerald-500 to-emerald-300',
+    amber: 'bg-gradient-to-r from-amber-500 to-amber-300',
+    red: 'bg-gradient-to-r from-rose-500 to-rose-300',
+    slate: 'bg-gradient-to-r from-slate-500 to-slate-400',
   }[resolved];
   return (
     <div className={cn('h-1.5 w-full rounded-full bg-slate-500/18 overflow-hidden', className)}>
       <div
-        className={cn('h-full rounded-full bg-gradient-to-r transition-all duration-500', bar)}
+        className={cn('h-full rounded-full transition-all duration-500', bar)}
         style={{ width: `${safe}%` }}
       />
     </div>
@@ -185,7 +184,7 @@ export function SubTabs<T extends string>({
             className={cn(
               'shrink-0 inline-flex items-center gap-2 min-h-[38px] px-4 rounded-lg text-sm font-medium transition-all cursor-pointer whitespace-nowrap',
               active
-                ? 'bg-cyan-400 text-slate-950 font-semibold shadow-[0_4px_14px_rgba(34,211,238,0.22)]'
+                ? 'accent-btn font-semibold'
                 : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-slate-500/10'
             )}
           >
@@ -194,7 +193,7 @@ export function SubTabs<T extends string>({
               <span
                 className={cn(
                   'text-[11px] font-mono px-1.5 py-0.5 rounded-full',
-                  active ? 'bg-slate-950/15 text-slate-950' : 'bg-slate-500/15 text-[var(--text-muted)]'
+                  active ? 'bg-black/15 text-current' : 'bg-slate-500/15 text-[var(--text-muted)]'
                 )}
               >
                 {tab.badge}

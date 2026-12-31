@@ -16,6 +16,12 @@ const dockerComposePath = (process.env.DOCKER_CLI_PATH || '/usr/bin/docker').tri
 const webhookUrl = (process.env.NEXUS_WEBHOOK_URL || '').trim();
 const webhookFormat = (process.env.NEXUS_WEBHOOK_FORMAT || 'auto').trim().toLowerCase();
 const telegramChatId = (process.env.NEXUS_TELEGRAM_CHAT_ID || '').trim();
+const trustProxyRaw = (process.env.TRUST_PROXY || '').trim();
+const trustProxy = trustProxyRaw.toLowerCase() === 'true'
+  ? true
+  : trustProxyRaw && trustProxyRaw.toLowerCase() !== 'false'
+    ? trustProxyRaw.split(',').map(item => item.trim()).filter(Boolean)
+    : false;
 
 export const config = {
   mode,
@@ -40,6 +46,8 @@ export const config = {
   webhookUrl,
   webhookFormat,
   telegramChatId,
+  trustProxy,
+  timezone: (process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC').trim(),
   alertCpuThreshold: Number(process.env.ALERT_CPU_THRESHOLD || 90),
   alertMemoryThreshold: Number(process.env.ALERT_MEMORY_THRESHOLD || 90),
   alertStorageThreshold: Number(process.env.ALERT_STORAGE_THRESHOLD || 90),

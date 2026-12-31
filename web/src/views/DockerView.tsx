@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Box,
   Download,
   FileText,
   Layers,
   Play,
+  Radio,
   RefreshCw,
   RotateCcw,
   Search,
@@ -527,6 +528,10 @@ function DockerInspectorDrawer({
 }) {
   const [mode, setMode] = useState<'logs' | 'config'>('logs');
   const [logs, setLogs] = useState('');
+  const [streaming, setStreaming] = useState(false);
+  const [streamError, setStreamError] = useState('');
+  const logRef = useRef<HTMLPreElement | null>(null);
+  const esRef = useRef<EventSource | null>(null);
   const [details, setDetails] = useState<any>(null);
   const [memMb, setMemMb] = useState('0');
   const [cpu, setCpu] = useState('0');
@@ -535,7 +540,15 @@ function DockerInspectorDrawer({
   const [confirmation, setConfirmation] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const stopStream = () => {
+    esRef.current?.close();
+    esRef.current = null;
+    setStreaming(false);
+  };
+
   useEffect(() => {
+    stopStream();
+    setStreamError('');
     if (!target) return;
     let cancelled = false;
     setMode(target.mode);
@@ -567,8 +580,54 @@ function DockerInspectorDrawer({
       });
     return () => {
       cancelled = true;
+      stopStream();
     };
   }, [target]);
+
+  useEffect(() => {
+    if (streaming && logRef.current) {
+      logRef.current.scrollTop = logRef.current.scrollHeight;
+    }
+  }, [logs, streaming]);
+
+  function toggleStream() {
+    if (!target) return;
+    if (streaming) {
+      stopStream();
+      return;
+    }
+    setStreamError('');
+    setLogs('');
+    const url = `/api/docker/containers/${encodeURIComponent(target.container.id)}/logs/stream?tail=80`;
+    const es = new EventSource(url, { withCredentials: true });
+    esRef.current = es;
+    setStreaming(true);
+    const lines: string[] = [];
+    es.addEventListener('log', (evt: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(evt.data);
+        lines.push(String(parsed.line ?? ''));
+        if (lines.length > 400) lines.splice(0, lines.length - 400);
+        setLogs(lines.join('\n'));
+      } catch {
+        // ignore malformed frame
+      }
+    });
+    es.addEventListener('stream-error', (evt: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(evt.data);
+        setStreamError(String(parsed.error || 'Log stream error.'));
+      } catch {
+        setStreamError('Log stream interrupted.');
+      }
+      stopStream();
+    });
+    es.addEventListener('done', () => stopStream());
+    es.onerror = () => {
+      setStreamError('Live stream disconnected.');
+      stopStream();
+    };
+  }
 
   if (!target) return null;
   const expected = `UPDATE ${target.container.name}`;
@@ -618,9 +677,44 @@ function DockerInspectorDrawer({
           ]}
         />
         {mode === 'logs' ? (
-          <pre className="dark-surface p-4 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 max-h-[65vh] overflow-auto whitespace-pre-wrap break-words">
-            {logs || 'No log output returned.'}
-          </pre>
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {streaming ? (
+                  <Badge tone="green">
+                    <Radio className="w-3 h-3 animate-pulse" /> Live
+                  </Badge>
+                ) : (
+                  <Badge tone="slate">Snapshot</Badge>
+                )}
+                {streamError && <span className="text-xs text-rose-300">{streamError}</span>}
+              </div>
+              <div className="flex items-center gap-2">
+                {!streaming && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      api(`/api/docker/containers/${encodeURIComponent(target.container.id)}/logs`)
+                        .then((res) => setLogs(res.logs || ''))
+                        .catch((err) => toast(err.message, 'error'))
+                    }
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                  </Button>
+                )}
+                <Button size="sm" variant={streaming ? 'danger' : 'primary'} onClick={toggleStream}>
+                  <Radio className="w-3.5 h-3.5" /> {streaming ? 'Stop stream' : 'Live stream'}
+                </Button>
+              </div>
+            </div>
+            <pre
+              ref={logRef}
+              className="dark-surface p-4 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 max-h-[60vh] overflow-auto whitespace-pre-wrap break-words"
+            >
+              {logs || (streaming ? 'Waiting for live log lines…' : 'No log output returned.')}
+            </pre>
+          </div>
         ) : (
           <form onSubmit={saveConfig} className="space-y-4">
             {details?.stats && (

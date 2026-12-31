@@ -7,7 +7,7 @@ const MAX_SNAPSHOTS_PER_STORE = 250;
 const MAX_TASKS = 60;
 const ALLOWED_TASK_TYPES = new Set(['backup', 'verify', 'restore', 'prune', 'gc', 'sync', 'garbage-collection']);
 
-function pbsRequest(path) {
+function pbsRequest(path, { includeEnvelope = false } = {}) {
   return new Promise((resolve, reject) => {
     const target = new URL(`/api2/json${path}`, config.pbsUrl);
     const headers = {
@@ -34,7 +34,7 @@ function pbsRequest(path) {
         if ((response.statusCode || 500) < 200 || (response.statusCode || 500) >= 300) {
           return reject(new Error(`PBS API error: ${parsed?.message || `HTTP ${response.statusCode}`}`));
         }
-        resolve(parsed.data);
+        resolve(includeEnvelope ? { data: parsed.data, total: parsed.total, active: parsed.active } : parsed.data);
       });
     });
     request.on('timeout', () => request.destroy(new Error('Timed out connecting to Proxmox Backup Server.')));
@@ -276,23 +276,26 @@ export async function getPbsTaskDetail(upid) {
     throw new Error('Invalid PBS task identifier.');
   }
   const encoded = encodeURIComponent(value);
-  const read = async path => {
-    try { return await pbsRequest(path); }
+  const read = async (path, opts) => {
+    try { return await pbsRequest(path, opts); }
     catch (error) { return { _error: error.message }; }
   };
   const [status, log] = await Promise.all([
     read(`/nodes/localhost/tasks/${encoded}/status`),
-    read(`/nodes/localhost/tasks/${encoded}/log?start=0&limit=200`),
+    read(`/nodes/localhost/tasks/${encoded}/log?start=0&limit=200`, { includeEnvelope: true }),
   ]);
   let finalLog = log;
-  const total = !log?._error ? finite(log?.total) : null;
+  const total = !log?._error ? finite(log?.total ?? log?.data?.total) : null;
+  const active = Boolean(log?.active ?? log?.data?.active);
   if (total !== null && total > 200) {
     const tailStart = Math.max(0, total - 200);
-    const tailLog = await read(`/nodes/localhost/tasks/${encoded}/log?start=${tailStart}&limit=200`);
+    const tailLog = await read(`/nodes/localhost/tasks/${encoded}/log?start=${tailStart}&limit=200`, { includeEnvelope: true });
     if (!tailLog?._error) {
-      finalLog = Array.isArray(tailLog)
-        ? { data: tailLog, total, active: Boolean(log?.active) }
-        : { ...tailLog, total: finite(tailLog?.total) ?? total, active: tailLog?.active ?? log?.active };
+      finalLog = {
+        data: Array.isArray(tailLog?.data) ? tailLog.data : (tailLog?.data?.data || []),
+        total: finite(tailLog?.total ?? tailLog?.data?.total) ?? total,
+        active: Boolean(tailLog?.active ?? tailLog?.data?.active ?? active),
+      };
     }
   }
   return normalizePbsTaskDetail(value,

@@ -1,17 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Copy,
   Download,
   ExternalLink,
   KeyRound,
+  LogOut,
+  Palette,
   RefreshCw,
   ShieldCheck,
   Stethoscope,
+  Upload,
 } from 'lucide-react';
 import { api, triggerUnauthorized } from '../lib/api';
+import { cn } from '../lib/format';
+import { ACCENTS, SURFACES, type AccentId, type DensityMode, type SurfaceTheme } from '../lib/theme';
 import { Badge, Button, Card, CardHeader } from '../components/ui';
-import type { DiagnosticsResponse, StatusResponse } from '../types';
+import type { ConfirmOptions, DiagnosticsResponse, StatusResponse } from '../types';
 
 const RESET_PW_CMD = `read -r -s -p "New NEXUS password (12+ chars): " P && echo && test "\${#P}" -ge 12 && H="$(printf '%s' "$P" | pct exec <CT_ID> -- docker exec -i nexus-server-manager node --input-type=module -e "import { randomBytes, scryptSync } from 'node:crypto'; let p=''; process.stdin.setEncoding('utf8'); process.stdin.on('data',c=>p+=c); process.stdin.on('end',()=>{const s=randomBytes(16); console.log(s.toString('hex')+':'+scryptSync(p,s,64).toString('hex'))})")" && unset P && pct exec <CT_ID> -- bash -euo pipefail -c "cd /opt/nexus; grep -v '^APP_PASSWORD_HASH=' .env > .env.tmp; printf 'APP_PASSWORD_HASH=%s\\n' '$H' >> .env.tmp; mv .env.tmp .env; chmod 600 .env; ./run.sh start" && unset H && echo "DONE"`;
 
@@ -19,11 +24,27 @@ export function SettingsView({
   status,
   refreshIntervalMs,
   onChangeRefreshInterval,
+  surface = 'dark',
+  accent = 'indigo',
+  density = 'comfortable',
+  onChangeSurface = () => {},
+  onChangeAccent = () => {},
+  onChangeDensity = () => {},
+  onRefreshAll = () => {},
+  confirm,
   toast,
 }: {
   status: StatusResponse | null;
   refreshIntervalMs: number;
   onChangeRefreshInterval: (ms: number) => void;
+  surface?: SurfaceTheme;
+  accent?: AccentId;
+  density?: DensityMode;
+  onChangeSurface?: (s: SurfaceTheme) => void;
+  onChangeAccent?: (a: AccentId) => void;
+  onChangeDensity?: (d: DensityMode) => void;
+  onRefreshAll?: () => void;
+  confirm?: (opts: ConfirmOptions) => Promise<string | boolean | null>;
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }) {
   const [testing, setTesting] = useState(false);
@@ -31,6 +52,9 @@ export function SettingsView({
   const [diagLoading, setDiagLoading] = useState(false);
   const [diag, setDiag] = useState<DiagnosticsResponse | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [revoking, setRevoking] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [updateInfo, setUpdateInfo] = useState<{ currentVersion: string; latestVersion: string; updateAvailable: boolean; reachable: boolean; updateCommand: string } | null>(null);
 
   useEffect(() => {
@@ -94,31 +118,166 @@ export function SettingsView({
     }
   }
 
+  async function handleImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImporting(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await api<any>('/api/import-state', {
+        method: 'POST',
+        body: JSON.stringify(parsed),
+      });
+      const s = res?.summary || {};
+      toast(
+        `Imported ${s.bookmarks?.imported || 0} bookmarks, ${s.backupPolicies?.imported || 0} policies, ${s.maintenanceWindows?.imported || 0} windows.`
+      );
+      onRefreshAll();
+    } catch (err: any) {
+      toast(err?.message || 'Import failed. Check JSON file format.', 'error');
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function revokeOtherSessions() {
+    if (confirm) {
+      const ok = await confirm({
+        title: 'Sign out other devices?',
+        message: 'Revoke all existing sessions across phones and browsers. Your current browser will stay signed in with a fresh session.',
+        confirmLabel: 'Sign out others',
+        tone: 'amber',
+      });
+      if (!ok) return;
+    }
+    setRevoking(true);
+    try {
+      const res = await api<any>('/api/auth/logout-all', { method: 'POST', body: '{}' });
+      toast(res.demo ? 'Demo: session revocation simulated.' : `Revoked ${res.revoked ?? 0} session(s). This browser stays signed in.`);
+      onRefreshAll();
+    } catch (err: any) {
+      toast(err.message, 'error');
+    } finally {
+      setRevoking(false);
+    }
+  }
+
   function copyResetCmd() {
     navigator.clipboard?.writeText(RESET_PW_CMD)
       .then(() => toast('Password reset command copied — run it in Proxmox host shell.'))
       .catch(() => toast('Could not copy automatically — select the command below.', 'info'));
   }
 
+  const updateCmd =
+    updateInfo?.updateCommand ||
+    "pct exec <CT_ID> -- bash -c 'curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash'";
+
   return (
     <div className="space-y-6 animate-in">
       <div>
-        <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-cyan-400 mb-1">
+        <div className="font-mono text-[11px] uppercase tracking-[0.14em] accent-text mb-1">
           Configuration
         </div>
         <h1 className="text-3xl font-bold tracking-tight">
-          Settings<span className="text-cyan-400">.</span>
+          Settings<span className="accent-text">.</span>
         </h1>
         <p className="text-sm text-[var(--text-muted)] mt-1">
-          Connection status, refresh speed, data backup, diagnostics, and security posture.
+          Appearance, connection health, data backup/import, sessions, diagnostics, and security posture.
         </p>
       </div>
+
+      {/* Appearance Studio */}
+      <Card>
+        <CardHeader
+          eyebrow="Appearance Studio"
+          title="Colors, theme & density"
+          description="Personalize NEXUS immediately — saved per browser with zero reloads."
+          action={<Palette className="w-4 h-4 accent-text" />}
+        />
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          <div>
+            <div className="text-xs font-medium text-[var(--text-muted)] mb-2.5">Surface theme</div>
+            <div className="grid grid-cols-3 gap-2">
+              {SURFACES.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => onChangeSurface(s.id)}
+                  className={cn(
+                    'flex flex-col items-center gap-2 p-2.5 rounded-xl border text-xs font-medium cursor-pointer transition-all',
+                    surface === s.id
+                      ? 'accent-pill'
+                      : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                  )}
+                >
+                  <span
+                    className="w-7 h-7 rounded-full border border-white/20 shadow-inner"
+                    style={{ background: s.preview }}
+                  />
+                  {s.id === 'oled' ? 'OLED' : s.id === 'dark' ? 'Dark' : 'Light'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-medium text-[var(--text-muted)] mb-2.5">Accent palette</div>
+            <div className="grid grid-cols-3 gap-2">
+              {ACCENTS.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => onChangeAccent(a.id)}
+                  className={cn(
+                    'flex items-center gap-2 px-2.5 py-2 rounded-xl border text-xs font-medium cursor-pointer transition-all',
+                    accent === a.id
+                      ? 'accent-pill'
+                      : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                  )}
+                >
+                  <span
+                    className="w-4 h-4 rounded-full shrink-0"
+                    style={{ background: `linear-gradient(135deg, ${a.swatch}, ${a.secondary})` }}
+                  />
+                  <span className="truncate">{a.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-medium text-[var(--text-muted)] mb-2.5">Layout density</div>
+            <div className="grid grid-cols-2 gap-2">
+              {(['comfortable', 'compact'] as DensityMode[]).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => onChangeDensity(d)}
+                  className={cn(
+                    'min-h-[44px] rounded-xl border text-xs font-semibold capitalize cursor-pointer transition-all',
+                    density === d
+                      ? 'accent-btn'
+                      : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                  )}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-[var(--text-soft)] mt-2">
+              Tip: click the palette icon in the top bar to switch colors from any screen.
+            </p>
+          </div>
+        </div>
+      </Card>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card>
           <CardHeader
             eyebrow="Connection"
-            title="Proxmox VE"
+            title="Proxmox VE & runtime"
             action={
               <Badge tone={status?.demo ? 'amber' : status?.pveConfigured ? 'green' : 'red'}>
                 {status?.demo ? 'Demo' : status?.pveConfigured ? 'Configured' : 'Missing'}
@@ -129,10 +288,14 @@ export function SettingsView({
             {[
               ['Mode', status?.mode || '—'],
               ['Proxmox Host', status?.host || '—'],
+              ['Timezone (TZ)', status?.timezone || 'UTC'],
+              ['Alert Thresholds', `CPU ${status?.alertCpuThreshold ?? 90}% · RAM ${status?.alertMemoryThreshold ?? 90}% · Disk ${status?.alertStorageThreshold ?? 90}%`],
+              ['Active Sessions', status?.activeSessions !== undefined ? String(status.activeSessions) : '—'],
               ['Docker Integration', status?.dockerConfigured ? 'Enabled' : 'Disabled'],
               ['Backup Server (PBS)', status?.pbsConfigured ? 'Configured' : 'Not configured'],
               ['Alert Webhook', status?.webhookConfigured ? `Configured (${status.webhookFormat || 'auto'})` : 'Not configured'],
               ['Snapshot Rollback', status?.snapshotRollbackEnabled ? 'Enabled' : 'Disabled'],
+              ['Reverse Proxy Trust', status?.trustProxy ? 'Enabled' : 'Disabled'],
             ].map(([k, v]) => (
               <div key={String(k)} className="flex items-center justify-between py-2.5 gap-3 min-w-0">
                 <span className="text-[var(--text-muted)] shrink-0">{k}</span>
@@ -140,10 +303,18 @@ export function SettingsView({
               </div>
             ))}
           </div>
-          <Button variant="secondary" className="w-full" onClick={testConn} disabled={testing}>
-            <RefreshCw className={testing ? 'w-4 h-4 animate-spin' : 'w-4 h-4'} />
-            Test Proxmox connection
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" className="flex-1" onClick={testConn} disabled={testing}>
+              <RefreshCw className={testing ? 'w-4 h-4 animate-spin' : 'w-4 h-4'} />
+              Test Proxmox connection
+            </Button>
+            {!status?.demo && (
+              <Button variant="amber" onClick={revokeOtherSessions} disabled={revoking}>
+                <LogOut className="w-4 h-4" />
+                {revoking ? 'Signing out…' : 'Sign out others'}
+              </Button>
+            )}
+          </div>
           {testResult && <p className="text-xs text-[var(--text-muted)] mt-3">{testResult}</p>}
         </Card>
 
@@ -169,7 +340,7 @@ export function SettingsView({
             href="/setup.html"
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-300 hover:text-cyan-200 mt-4"
+            className="inline-flex items-center gap-1.5 text-xs font-medium accent-text hover:underline mt-4"
           >
             Open setup guide <ExternalLink className="w-3.5 h-3.5" />
           </a>
@@ -178,8 +349,8 @@ export function SettingsView({
         <Card>
           <CardHeader
             eyebrow="Preferences"
-            title="Live auto-refresh & data export"
-            description="Export downloads schedules, bookmarks, alerts, and audit logs (zero secrets)."
+            title="Live auto-refresh & backup/import"
+            description="Export/import bookmarks, backup policies, and maintenance windows (zero secrets)."
           />
           <div className="space-y-4">
             <div>
@@ -195,20 +366,33 @@ export function SettingsView({
                     key={opt.ms}
                     type="button"
                     onClick={() => onChangeRefreshInterval(opt.ms)}
-                    className={`min-h-[38px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                    className={cn(
+                      'min-h-[38px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer',
                       refreshIntervalMs === opt.ms
-                        ? 'bg-cyan-400 text-slate-950 border-cyan-300'
+                        ? 'accent-btn'
                         : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
-                    }`}
+                    )}
                   >
                     {opt.label}
                   </button>
                 ))}
               </div>
             </div>
-            <Button variant="secondary" className="w-full" onClick={exportState} disabled={exporting}>
-              <Download className="w-4 h-4" /> {exporting ? 'Exporting…' : 'Export NEXUS data backup (.json)'}
-            </Button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <Button variant="secondary" onClick={exportState} disabled={exporting}>
+                <Download className="w-4 h-4" /> {exporting ? 'Exporting…' : 'Export JSON'}
+              </Button>
+              <Button variant="secondary" onClick={() => fileInputRef.current?.click()} disabled={importing}>
+                <Upload className="w-4 h-4" /> {importing ? 'Importing…' : 'Import JSON'}
+              </Button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={handleImportFile}
+              />
+            </div>
           </div>
         </Card>
 
@@ -216,7 +400,7 @@ export function SettingsView({
           <CardHeader
             eyebrow="Updates"
             title="Version & 1-line updater"
-            description="Checks GitHub for newer releases (cached 15 min, works safely offline). Adjust 101 if your LXC ID differs."
+            description="Checks GitHub for newer releases (cached 15 min, works safely offline). Replace <CT_ID> with your LXC ID."
             action={
               <Badge
                 tone={
@@ -241,14 +425,14 @@ export function SettingsView({
           />
           <div className="space-y-3">
             <pre className="dark-surface p-3 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-[11px] font-mono text-cyan-200 overflow-x-auto whitespace-pre-wrap break-all">
-              {updateInfo?.updateCommand || "pct exec 101 -- bash -c 'curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash'"}
+              {updateCmd}
             </pre>
             <Button
               size="sm"
               variant="secondary"
               onClick={() =>
                 navigator.clipboard
-                  ?.writeText(updateInfo?.updateCommand || "pct exec 101 -- bash -c 'curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash'")
+                  ?.writeText(updateCmd)
                   .then(() => toast('Update command copied.'))
                   .catch(() => toast('Copy the command above manually.', 'info'))
               }
@@ -258,7 +442,7 @@ export function SettingsView({
           </div>
         </Card>
 
-        <Card>
+        <Card className="lg:col-span-2">
           <CardHeader
             eyebrow="Account"
             title="Change NEXUS password"
@@ -313,7 +497,7 @@ export function SettingsView({
           </div>
         ) : (
           <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] py-4">
-            <ShieldCheck className="w-4 h-4 text-cyan-400" />
+            <ShieldCheck className="w-4 h-4 accent-text" />
             Click Run diagnostics to inspect this live deployment.
           </div>
         )}

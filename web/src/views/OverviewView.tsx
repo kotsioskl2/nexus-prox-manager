@@ -121,28 +121,38 @@ export function OverviewView({
 
   return (
     <div className="space-y-6 animate-in">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-cyan-400 mb-1">
-            Your homelab at a glance
+      {/* Hero Status & Quick Jump */}
+      <div className="nexus-card p-5 sm:p-6 relative overflow-hidden">
+        <div
+          className="pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full blur-3xl opacity-35"
+          style={{ background: 'var(--accent)' }}
+        />
+        <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full accent-pill text-[11px] font-mono mb-2.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              {status?.demo ? 'Preview mode' : `Proxmox VE${overview?.version?.version ? ` ${overview.version.version}` : ''} · Live`}
+            </div>
+            <h1 className="text-3xl font-bold tracking-tight text-[var(--text)]">
+              Overview<span className="accent-text">.</span>
+            </h1>
+            <p className="text-sm text-[var(--text-muted)] mt-1">
+              {status?.demo
+                ? 'Sample homelab metrics shown — connect your API token for live control.'
+                : `${nodes.length} node${nodes.length === 1 ? '' : 's'} · ${vms.filter((v) => isRunning(v.status)).length}/${vms.length} VMs · ${cts.filter((c) => isRunning(c.status)).length}/${cts.length} LXCs active`}
+            </p>
           </div>
-          <h1 className="text-3xl font-bold tracking-tight text-[var(--text)]">
-            Overview<span className="text-cyan-400">.</span>
-          </h1>
-          <p className="text-sm text-[var(--text-muted)] mt-1">
-            {status?.demo
-              ? 'Preview mode — sample homelab metrics shown.'
-              : `Live Proxmox VE${overview?.version?.version ? ` ${overview.version.version}` : ''} · ${nodes.length} node${nodes.length === 1 ? '' : 's'} · ${guests.length} guest${guests.length === 1 ? '' : 's'}`}
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="font-mono text-[11px] text-[var(--text-soft)]">
-            {lastUpdated ? `Updated ${formatClock(lastUpdated)}` : 'Loading…'}
-          </span>
-          <Button variant="primary" size="sm" onClick={() => onNavigate('compute')}>
-            Manage guests <ArrowRight className="w-3.5 h-3.5" />
-          </Button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="font-mono text-[11px] text-[var(--text-soft)] mr-1">
+              {lastUpdated ? `Updated ${formatClock(lastUpdated)}` : 'Loading…'}
+            </span>
+            <Button variant="secondary" size="sm" onClick={() => onOpenOps('backups')}>
+              <ShieldCheck className="w-3.5 h-3.5" /> Backups
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => onNavigate('compute')}>
+              Manage guests <ArrowRight className="w-3.5 h-3.5" />
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -333,7 +343,7 @@ export function OverviewView({
                     className={cn(
                       'px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer',
                       timeframe === tf.id
-                        ? 'bg-cyan-400 text-slate-950 font-semibold'
+                        ? 'accent-btn font-semibold'
                         : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                     )}
                   >
@@ -358,8 +368,8 @@ export function OverviewView({
         )}
         <div className="flex flex-wrap items-center justify-between gap-3 mt-4 pt-3 border-t border-[var(--border)] text-xs text-[var(--text-muted)]">
           <div className="flex items-center gap-4">
-            <span className="inline-flex items-center gap-1.5"><i className="w-2.5 h-2.5 rounded-full bg-cyan-400" /> CPU</span>
-            <span className="inline-flex items-center gap-1.5"><i className="w-2.5 h-2.5 rounded-full bg-emerald-400" /> Memory</span>
+            <span className="inline-flex items-center gap-1.5"><i className="w-2.5 h-2.5 rounded-full accent-dot" /> CPU</span>
+            <span className="inline-flex items-center gap-1.5"><i className="w-2.5 h-2.5 rounded-full" style={{ background: 'var(--accent-2)' }} /> Memory</span>
           </div>
           <div className="flex items-center gap-4 font-mono tabular-nums">
             <span>Avg CPU <strong className="text-[var(--text)]">{avg('cpuPercent') === null ? '—' : `${avg('cpuPercent')!.toFixed(1)}%`}</strong></span>

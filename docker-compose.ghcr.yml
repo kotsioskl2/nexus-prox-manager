@@ -1,0 +1,3 @@
+services:
+  nexus:
+    image: ghcr.io/kotsioskl2/nexus-prox-manager:${NEXUS_IMAGE_TAG:-latest}

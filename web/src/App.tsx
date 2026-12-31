@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, setUnauthorizedHandler } from './lib/api';
+import {
+  applyTheme,
+  loadAccent,
+  loadDensity,
+  loadSurface,
+  type AccentId,
+  type DensityMode,
+  type SurfaceTheme,
+} from './lib/theme';
 import { AppShell } from './components/AppShell';
 import { CommandPalette } from './components/CommandPalette';
 import { LoginView } from './components/LoginView';
@@ -84,7 +93,7 @@ class ErrorBoundary extends React.Component<
 export default function App() {
   const [authNeeded, setAuthNeeded] = useState(false);
   const [booted, setBooted] = useState(false);
-  const [version, setVersion] = useState('2.14.0');
+  const [version, setVersion] = useState('2.15.0');
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [automation, setAutomation] = useState<AutomationResponse | null>(null);
@@ -110,13 +119,9 @@ export default function App() {
   const [selectedGuestTab, setSelectedGuestTab] = useState<'summary' | 'perf' | 'console' | 'snapshots'>('summary');
   const [paletteOpen, setPaletteOpen] = useState(false);
 
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    try {
-      return localStorage.getItem('nexus_theme') === 'light' ? 'light' : 'dark';
-    } catch {
-      return 'dark';
-    }
-  });
+  const [surface, setSurface] = useState<SurfaceTheme>(loadSurface);
+  const [accent, setAccent] = useState<AccentId>(loadAccent);
+  const [density, setDensity] = useState<DensityMode>(loadDensity);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmOptions, setConfirmOptions] = useState<ConfirmOptions | null>(null);
@@ -129,16 +134,8 @@ export default function App() {
   }, [status?.dockerConfigured]);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('light', theme === 'light');
-    document.documentElement.classList.toggle('dark', theme !== 'light');
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) metaTheme.setAttribute('content', theme === 'light' ? '#f1f5f9' : '#090b10');
-    try {
-      localStorage.setItem('nexus_theme', theme);
-    } catch {
-      // ignore
-    }
-  }, [theme]);
+    applyTheme({ surface, accent, density });
+  }, [surface, accent, density]);
 
   const toast = useCallback((message: string, tone: 'success' | 'error' | 'info' = 'success') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -357,7 +354,25 @@ export default function App() {
   const nodeOnline = Boolean(
     primaryNode && (String(primaryNode.status || '').toLowerCase() === 'online' || primaryNode.details)
   );
+  const nodeCpuPct =
+    primaryNode?.details?.cpu !== undefined
+      ? Math.min(100, Math.max(0, Number(primaryNode.details.cpu) * 100))
+      : primaryNode?.cpu !== undefined
+      ? Math.min(100, Math.max(0, Number(primaryNode.cpu) * 100))
+      : 0;
+  const nodeMemUsed = Number(primaryNode?.details?.memory?.used ?? primaryNode?.mem ?? 0);
+  const nodeMemTotal = Number(primaryNode?.details?.memory?.total ?? primaryNode?.maxmem ?? 0);
+  const nodeMemPct = nodeMemTotal > 0 ? Math.min(100, (nodeMemUsed / nodeMemTotal) * 100) : 0;
   const guestCount = (overview?.resources || []).filter((r) => r.type === 'qemu' || r.type === 'lxc').length;
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      const st = await api<StatusResponse>('/api/status');
+      setStatus(st);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   return (
     <ErrorBoundary>
@@ -377,11 +392,18 @@ export default function App() {
         onRefresh={() => {
           refreshData(false);
           loadAutomation();
+          refreshStatus();
         }}
         onOpenPalette={() => setPaletteOpen(true)}
         onLogout={logout}
-        theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        surface={surface}
+        accent={accent}
+        density={density}
+        cpuPct={nodeCpuPct}
+        memPct={nodeMemPct}
+        onChangeSurface={setSurface}
+        onChangeAccent={setAccent}
+        onChangeDensity={setDensity}
       >
         {view === 'overview' && (
           <OverviewView
@@ -444,6 +466,18 @@ export default function App() {
             status={status}
             refreshIntervalMs={refreshIntervalMs}
             onChangeRefreshInterval={changeRefreshInterval}
+            surface={surface}
+            accent={accent}
+            density={density}
+            onChangeSurface={setSurface}
+            onChangeAccent={setAccent}
+            onChangeDensity={setDensity}
+            onRefreshAll={() => {
+              refreshStatus();
+              loadBookmarks();
+              loadAutomation();
+            }}
+            confirm={confirm}
             toast={toast}
           />
         )}

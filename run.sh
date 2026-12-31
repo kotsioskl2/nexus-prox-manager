@@ -95,6 +95,14 @@ warn_if_unreadable_by_node() {
   fi
 }
 
+use_ghcr() {
+  local val="${NEXUS_USE_GHCR:-}"
+  if [[ -z "$val" ]]; then
+    val="$(get_env NEXUS_USE_GHCR)"
+  fi
+  [[ "$val" == "true" && -f docker-compose.ghcr.yml ]]
+}
+
 compose() {
   local args=(docker compose -f docker-compose.yml)
   local ca_path
@@ -116,10 +124,24 @@ compose() {
     fi
     args+=(-f docker-compose.docker.yml)
   fi
+  if use_ghcr; then
+    args+=(-f docker-compose.ghcr.yml)
+  fi
   if [[ -f docker-compose.local.yml ]]; then
     args+=(-f docker-compose.local.yml)
   fi
   "${args[@]}" "$@"
+}
+
+deploy_up() {
+  if use_ghcr; then
+    echo "Pulling pre-built GHCR image and starting NEXUS..."
+    compose pull nexus
+    compose up -d --no-build
+  else
+    echo "Building and starting NEXUS..."
+    compose up -d --build
+  fi
 }
 
 APP_PORT="$(get_env PORT)"
@@ -127,8 +149,7 @@ APP_PORT="${APP_PORT:-8091}"
 
 case "${1:-start}" in
   start)
-    echo "Building and starting NEXUS..."
-    compose up -d --build
+    deploy_up
     compose ps
     if [[ "$(get_env APP_MODE)" == "live" ]]; then
       echo "Mode: live — open http://<YOUR-DOCKER-LXC-IP>:${APP_PORT}"
@@ -178,7 +199,7 @@ case "${1:-start}" in
       echo "To pull the latest release from GitHub without git, run:"
       echo "  curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash"
     fi
-    compose up -d --build
+    deploy_up
     compose ps
     ;;
   doctor)
@@ -192,6 +213,9 @@ case "${1:-start}" in
       echo "[OK] Compose configuration valid"
     else
       echo "[WARN] Compose configuration validation failed"
+    fi
+    if use_ghcr; then
+      echo "[INFO] Pre-built GHCR image override active: docker-compose.ghcr.yml"
     fi
     if [[ -f docker-compose.local.yml ]]; then
       echo "[INFO] Local Compose override active: docker-compose.local.yml"

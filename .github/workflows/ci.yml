@@ -25,6 +25,12 @@ jobs:
         run: find src public tests -type f -name '*.js' -print0 | sort -z | xargs -0 -r -n1 node --check
       - name: Shell syntax
         run: bash -n install.sh quick-install.sh run.sh setup-live.sh publish-github.sh deploy-to-lxc.sh scripts/release-check.sh
+      - name: Shell lint (shellcheck)
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y shellcheck
+          fi
+          shellcheck -S warning install.sh quick-install.sh run.sh setup-live.sh publish-github.sh deploy-to-lxc.sh scripts/release-check.sh
       - name: Validate Compose configuration
         run: |
           trap 'rm -f .env' EXIT
@@ -32,9 +38,16 @@ jobs:
           docker compose config --quiet
       - name: Test suite
         run: npm test
-      - name: Build React UI
+      - name: Install and typecheck React UI
         working-directory: web
         run: |
           npm ci --no-audit --no-fund
           npm run typecheck
-          npm run build
+      - name: Run React UI tests
+        working-directory: web
+        run: npm test
+      - name: Build React UI
+        working-directory: web
+        run: npm run build
+      - name: Docker build smoke test
+        run: docker build -t nexus-ci:test .

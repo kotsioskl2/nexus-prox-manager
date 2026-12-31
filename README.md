@@ -18,7 +18,7 @@ NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homel
 - Read-only cluster, node and per-guest firewall state, policies and rules (distinguishing missing API permissions from a disabled firewall).
 - Historical CPU/memory RRD charts per node and per guest, plus per-storage-pool usage history with a cautious linear time-to-full estimate (`1h`, `24h`, `7d`, `30d`, `1y`).
 - Start, gracefully shut down and reboot QEMU VMs and LXC containers.
-- Guest configuration, status, snapshots and virtual NIC details (bridge, VLAN tag/trunks, firewall flag, MAC and IP settings).
+- Guest configuration, status, snapshots and virtual NIC details (bridge, VLAN tag/trunks, firewall flag, MAC and IP settings), plus guarded guest notes/description, tags and `onboot` editing (`PATCH /api/resources/:node/:type/:vmid/settings`).
 - Guest-scoped LXC shell and QEMU serial terminal via self-hosted `@xterm/xterm` in the React UI (legacy fallback uses xterm.js `5.5.0` + addon-fit `0.10.0` via jsDelivr; a basic command fallback remains available if those assets cannot load). Proxmox API tokens and short-lived terminal tickets stay backend-only.
 - Graphical QEMU VM display through a short-lived Proxmox VNC proxy and self-hosted `@novnc/novnc` (`1.7.0`) in the React UI — zero external CDN requests required on air-gapped LANs. LXC guests use the separate terminal console.
 - Inline live task monitor (`TaskMonitor`) polling Proxmox UPID status and streaming task logs directly inside Compute (clone, create, snapshot), Backups (snapshot, backup, restore), and PBS (restore) views.
@@ -30,7 +30,7 @@ NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homel
 - Optional separate Proxmox Backup Server (PBS) integration using its own HTTPS endpoint and API token: datastore capacity, snapshot inventory, verification state, verify-job schedules, freshness/coverage summaries, bounded task logs and guarded PBS snapshot restore through a matching PBS storage configured in Proxmox VE.
 
 ### Docker and Compose (optional, disabled by default)
-- Container discovery grouped by Compose project, runtime stats, inspection, bounded logs, start/stop/restart.
+- Container discovery grouped by Compose project, runtime stats, inspection, bounded logs plus live Server-Sent Events (SSE) log streaming (`GET /api/docker/containers/:id/logs/stream`), start/stop/restart.
 - Bounded container memory-limit, CPU-quota and restart-policy updates without recreating the container (`UPDATE <container-name>` confirmation, audited).
 - Image inventory, on-demand registry digest comparison (read-only; never pulls or restarts automatically) and read-only maintenance reports (never prunes or deletes).
 - Compose project discovery in a read-only configured folder, runtime inspection, constrained `pull`, `up -d`, typed-confirmation `down`, and safe `update` (`config --quiet`, `pull`, `up --detach`) with persistent update history (up to 100 entries, SHA-256 fingerprint and pre/post runtime references for manual rollback preparation).
@@ -44,10 +44,10 @@ NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homel
 - Custom App Launcher bookmarks persisted under `${NEXUS_DATA_DIR}/bookmarks.json` (HTTP/HTTPS validated, up to 50 entries) and searchable from the Command Palette (`Ctrl+K` / `Cmd+K`).
 
 ### Security, diagnostics and UI
-- Live-mode administrator login with full-screen overlay, scrypt password hashing, persistent SHA-256-hashed sessions (`/data/sessions.json`, mode `0600`, surviving container restarts without storing raw session IDs), session cookies (`SameSite=Strict`, optional `Secure`), bounded login throttling and exact same-origin `Origin` checks on login, logout and live-mode writes.
+- Live-mode administrator login with full-screen overlay, scrypt password hashing, persistent SHA-256-hashed sessions (`/data/sessions.json`, mode `0600`, surviving container restarts without storing raw session IDs), revoke-all-sessions control (`POST /api/auth/logout-all`), session cookies (`SameSite=Strict`, optional `Secure`), bounded login throttling (with opt-in `TRUST_PROXY` support) and exact same-origin `Origin` checks on login, logout and live-mode writes.
 - Backend-only Proxmox and PBS API tokens; allow-listed, validated mutations; persistent audit log under `NEXUS_DATA_DIR` (`/data`).
-- Read-only deployment diagnostics on Settings (mode, credentials completeness, auth, HTTPS, optional PBS/Docker, Compose path, `/data` access and webhook) without exposing secret values, plus secret-free JSON state export (`GET /api/export-state`) and optional cached GitHub update check (`GET /api/update-check`).
-- Offline-ready React UI (`web/`) with self-hosted `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@xterm/xterm`, and `@novnc/novnc` (`1.7.0`), plus dark/light theme support with tuned contrast variables for badges and Recharts graphs. *(Caveat: the legacy fallback UI in `public/` still references pinned CDN assets for xterm.js/noVNC and Google Fonts, and the optional `GET /api/update-check` endpoint makes a cached outbound request to GitHub when invoked.)*
+- Read-only deployment diagnostics on Settings (mode, credentials completeness, auth, HTTPS, optional PBS/Docker, Compose path, `/data` access and webhook) without exposing secret values, secret-free JSON state export (`GET /api/export-state`) and deduplicated import (`POST /api/import-state` for bookmarks, backup policies and maintenance windows), and optional cached GitHub update check (`GET /api/update-check`).
+- Offline-ready React UI (`web/`) with self-hosted `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@xterm/xterm`, and `@novnc/novnc` (`1.7.0`), offering 6 accent color palettes, Dark/OLED/Light surface themes, compact density mode, and tuned contrast variables for badges and Recharts graphs. *(Caveat: the legacy fallback UI in `public/` still references pinned CDN assets for xterm.js/noVNC and Google Fonts, and the optional `GET /api/update-check` endpoint makes a cached outbound request to GitHub when invoked.)*
 - Non-root container user (`node`), read-only root filesystem, dropped Linux capabilities, `json-file` log rotation and `no-new-privileges`.
 
 NEXUS deliberately does **not** expose a Proxmox host shell, arbitrary Docker `exec`, disk formatting, storage-pool creation/deletion, firewall/SDN/network editing, guest deletion, backup overwrite/auto-deletion, Docker container/volume deletion or automatic Compose rollback. See [docs-ROADMAP.md](docs-ROADMAP.md) and [docs-SECURITY.md](docs-SECURITY.md).
@@ -58,16 +58,22 @@ Requires Docker Engine and the Docker Compose v2 plugin on the Docker LXC.
 
 ### Fastest — pull straight from GitHub (no `git clone`)
 
-Downloads the latest `main` release directly into `/opt/nexus` (or pin a specific release tag with `NEXUS_VERSION=v2.14.0`), preserves any existing `.env`, `.env.*`, CA certs (`*.pem`/`*.crt`/`*.key`), `docker-compose.local.yml`, and `nexus_data` volume, backs up modified Compose files, and either rebuilds automatically (if already in live mode, waiting up to 30s for `/api/health`) or launches `./install.sh` (on first install):
+Downloads the latest `main` release directly into `/opt/nexus` (or pin a specific release tag with `NEXUS_VERSION=v2.15.0` passed to `bash`), preserves any existing `.env`, `.env.*`, CA certs (`*.pem`/`*.crt`/`*.key`), `docker-compose.local.yml`, and `nexus_data` volume, backs up modified Compose files, and either rebuilds or pulls the GHCR image automatically (if already in live mode, waiting up to 30s for `/api/health`) or launches `./install.sh` (on first install):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash
 ```
 
-To pin a tagged release:
+To pin a tagged release (note that `NEXUS_VERSION` must be passed to `bash`, not `curl`):
 
 ```bash
-NEXUS_VERSION=v2.14.0 curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | NEXUS_VERSION=v2.15.0 bash
+```
+
+To pull the pre-built GitHub Container Registry (GHCR) image instead of building locally during updates:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | NEXUS_USE_GHCR=true bash
 ```
 
 *(If the repository is private, run `export GITHUB_TOKEN=YOUR_READ_ONLY_TOKEN` first; `quick-install.sh` passes the token to `curl` via stdin config rather than CLI arguments.)*
@@ -117,7 +123,11 @@ To run the simulated demo instead on a fresh checkout (without contacting Proxmo
 ./run.sh update
 ```
 
-`./run.sh update` runs `git pull --ff-only` when inside a Git checkout (or prints the `quick-install.sh` command when `.git` is absent), then rebuilds the container with the active Compose overrides (`docker-compose.ca.yml`, `docker-compose.docker.yml`, and optional `docker-compose.local.yml`).
+`./run.sh update` runs `git pull --ff-only` when inside a Git checkout (or prints the `quick-install.sh` command when `.git` is absent), then rebuilds the container (or pulls from GHCR with `--no-build` when `NEXUS_USE_GHCR=true`) with the active Compose overrides (`docker-compose.ca.yml`, `docker-compose.docker.yml`, optional `docker-compose.ghcr.yml`, and optional `docker-compose.local.yml`).
+
+### Pre-built GHCR Docker image (optional)
+
+GitHub Actions publishes pre-built images to `ghcr.io/kotsioskl2/nexus-prox-manager` (`edge` on `main`, `latest` and semver tags on `v*` releases). To skip building on a low-RAM Docker LXC, set `NEXUS_USE_GHCR=true` (and optionally `NEXUS_IMAGE_TAG=latest`, `edge`, or a version tag such as `2.15.0`) in `.env` or pass `NEXUS_USE_GHCR=true` to `./run.sh start` / `./run.sh update`. When enabled and `docker-compose.ghcr.yml` is present, `./run.sh` appends `-f docker-compose.ghcr.yml` and runs `compose pull nexus` followed by `compose up -d --no-build`.
 
 ## Self-signed or private Proxmox / PBS certificates
 
@@ -177,6 +187,9 @@ To disable it later without affecting existing Docker workloads:
 | `APP_PASSWORD_HASH` | scrypt salt/hash created by `setup-live.sh` or `node src/password.js` |
 | `SESSION_SECRET` | Random session signing secret (32+ characters) |
 | `COOKIE_SECURE` | Set `true` behind HTTPS |
+| `TRUST_PROXY` | Default `false`. Set `true` (or a comma-separated list of trusted proxy IPs) **only** behind a trusted reverse proxy; otherwise clients can spoof `X-Forwarded-For` and bypass login throttling |
+| `NEXUS_USE_GHCR` | Optional: set `true` to pull the pre-built GHCR image via `docker-compose.ghcr.yml` instead of building locally |
+| `NEXUS_IMAGE_TAG` | Optional GHCR image tag when `NEXUS_USE_GHCR=true` (default `latest`; `edge` follows `main`) |
 | `PVE_URL` | Proxmox HTTPS origin (e.g. `https://192.168.1.10:8006`) |
 | `PVE_TOKEN_ID` / `PVE_TOKEN_SECRET` | Backend-only Proxmox API token identity/secret |
 | `PVE_CA_HOST_PATH` | Optional host path to a Proxmox CA file (mounted by `docker-compose.ca.yml`) |
@@ -230,7 +243,7 @@ Override with `GITHUB_OWNER` / `GITHUB_REPO` when needed.
 
 ```text
 nexus-prox-manager/
-├── .github/workflows/          # CI (backend tests + React UI build) and tagged release packaging
+├── .github/workflows/          # CI (tests, shellcheck, Docker build, React UI build), GHCR image & release packaging
 ├── web/                        # React + Vite + Tailwind + Lucide + Recharts + offline fonts/xterm/noVNC UI
 ├── public/                     # Legacy fallback UI and /setup.html guide
 ├── scripts/                    # Release verification helpers
@@ -239,6 +252,7 @@ nexus-prox-manager/
 ├── docker-compose.yml          # Base deployment (no Docker socket)
 ├── docker-compose.ca.yml       # Optional read-only Proxmox CA mount
 ├── docker-compose.docker.yml   # Optional Docker socket integration
+├── docker-compose.ghcr.yml     # Optional pre-built GHCR image override
 ├── install.sh                  # One-command live installer entry point
 ├── setup-live.sh               # Interactive live configuration + API verification
 ├── deploy-to-lxc.sh            # Remote SSH deploy + live install (Linux/macOS/WSL)
@@ -251,7 +265,7 @@ nexus-prox-manager/
 
 ## Validation notes
 
-The automated test suite (`npm test`, 83 tests) runs on Linux (`ubuntu-latest` CI) against demo-mode HTTP requests, a local mock Docker Engine Unix socket, and a local Compose CLI stub. Five POSIX-only fixture tests (`tests/compose.test.js` and `tests/docker.test.js`) require Unix sockets, executable shell stubs and symlink permissions and do not pass natively on Windows. Automated tests do not verify compatibility with your live Proxmox VE host, PBS server, Docker daemon, storage layout or API token permissions; complete live verification on your Docker LXC using `./install.sh` and the checklist in [docs-ROADMAP.md](docs-ROADMAP.md).
+The automated backend test suite (`npm test`) runs on Linux (`ubuntu-latest` CI) against demo-mode HTTP requests, local mock-HTTPS fixtures, a local mock Docker Engine Unix socket, and a local Compose CLI stub. Five POSIX-only fixture tests (`tests/compose.test.js` and `tests/docker.test.js`) require Unix sockets, executable shell stubs and symlink permissions and do not pass natively on Windows. CI also runs React UI unit tests (`npm test` via Vitest inside `web/`), `shellcheck -S warning` on all repository shell scripts, `docker compose config --quiet`, and a `docker build -t nexus-ci:test .` smoke test. Automated tests do not verify compatibility with your live Proxmox VE host, PBS server, Docker daemon, storage layout or API token permissions; complete live verification on your Docker LXC using `./install.sh` and the checklist in [docs-ROADMAP.md](docs-ROADMAP.md).
 
 ## Commercial distribution readiness
 

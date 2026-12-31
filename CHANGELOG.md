@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.15.0 — Appearance Studio, live features, GHCR, and automated UI/mock tests — 2026-12-31
+- **Appearance Studio & UI modernization:** Added 6 live-switchable accent palettes (`Indigo`, `Cyan`, `Emerald`, `Ocean`, `Amber`, `Rose`), 3 surface themes (`Slate Dark`, `Midnight OLED`, `Pearl Light`), and `Comfortable` / `Compact` density modes via the header popover and Settings. Upgraded `BrandMark`, hero Overview banner, frosted glass cards, dynamic Recharts series colors, and live CPU/RAM mini bars in the sidebar.
+- **New features:**
+  - **Guest settings editor & Compute polish:** Edit VM/LXC notes, tags, and `Start at boot` (`onboot`) via `PATCH /api/resources/:node/:type/:vmid/settings`, tag pills on guest cards, and guest sorting (`ID`, `Name`, `CPU %`, `RAM %`, `Running`).
+  - **Live Docker log streaming:** Server-Sent Events toggle (`GET /api/docker/containers/:id/logs/stream`) with bounded 400-line buffer, auto-scroll, and clean teardown.
+  - **State import & session management:** Added `POST /api/import-state` (deduplicated import of bookmarks, backup policies, and maintenance windows), `POST /api/auth/logout-all` (**Sign out others**), and `TZ` / alert thresholds / active session count / `TRUST_PROXY` in `/api/status` and Settings.
+  - **Trusted reverse proxy:** Added optional `TRUST_PROXY` (`false` default) for login rate-limiting behind Caddy/Traefik.
+  - **PBS envelope fix:** Preserved top-level PBS response envelope (`total`, `active`) in `pbsRequest()` so tail log fetching triggers against real PBS servers.
+- **GHCR pre-built images & CI upgrades:** Added `.github/workflows/ghcr.yml`, `docker-compose.ghcr.yml`, `NEXUS_USE_GHCR=true` support in `run.sh`/`quick-install.sh`, `shellcheck` + `docker build` + Vitest checks in `ci.yml`, Vitest UI tests under `web/src/test/`, and mock-HTTPS integration tests in `tests/live-mocks.test.js`.
+
 ## 2.14.0 — React UI, persistent sessions, quick-install, and hardening — 2026-12-31
 
 ### UI & offline assets

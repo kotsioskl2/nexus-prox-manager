@@ -404,4 +404,69 @@ export async function getDockerContainerLogs({ id, tail = 100 }) {
   return { logs: text.slice(-200000), tail: safeTail };
 }
 
+export async function streamDockerContainerLogs({ id, tail = 100, onLine, onError, onClose, signal }) {
+  const safeId = safeContainerId(id);
+  const safeTail = Math.max(1, Math.min(200, Number(tail) || 100));
+  await negotiateApiVersion();
+  const socket = socketPath();
+  const req = http.request({
+    socketPath: socket,
+    path: `/${negotiatedApiVersion}/containers/${safeId}/logs?stdout=1&stderr=1&follow=1&timestamps=1&tail=${safeTail}`,
+    method: 'GET',
+    headers: { Accept: 'application/octet-stream' },
+  }, res => {
+    if ((res.statusCode || 500) < 200 || (res.statusCode || 500) >= 300) {
+      let msg = '';
+      res.on('data', chunk => { if (msg.length < 1024) msg += chunk.toString('utf8'); });
+      res.on('end', () => onError?.(new Error(`Docker log stream error: ${msg.trim() || `HTTP ${res.statusCode}`}`)));
+      return;
+    }
+    let pending = Buffer.alloc(0);
+    let mode = null; // 'mux' | 'plain'
+    res.on('data', chunk => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      pending = Buffer.concat([pending, buf]);
+      if (mode === null && pending.length >= 8) {
+        mode = [0, 1, 2].includes(pending[0]) && pending[1] === 0 && pending[2] === 0 && pending[3] === 0 ? 'mux' : 'plain';
+      }
+      if (mode === 'mux') {
+        while (pending.length >= 8) {
+          const len = pending.readUInt32BE(4);
+          if (pending.length < 8 + len) break;
+          const text = pending.subarray(8, 8 + len).toString('utf8');
+          pending = pending.subarray(8 + len);
+          for (const line of text.split(/\r?\n/)) {
+            if (line) onLine?.(line.slice(0, 4000));
+          }
+        }
+      } else if (mode === 'plain' || pending.length > 0) {
+        const text = pending.toString('utf8');
+        const parts = text.split(/\r?\n/);
+        pending = Buffer.from(parts.pop() || '', 'utf8');
+        for (const line of parts) {
+          if (line) onLine?.(line.slice(0, 4000));
+        }
+      }
+    });
+    res.on('end', () => {
+      if (mode === 'plain' && pending.length) {
+        const rem = pending.toString('utf8').trim();
+        if (rem) onLine?.(rem.slice(0, 4000));
+      }
+      onClose?.();
+    });
+    res.on('error', err => onError?.(err));
+  });
+  req.on('error', err => {
+    if (!signal?.aborted) onError?.(err);
+  });
+  if (signal) {
+    const abort = () => { req.destroy(); };
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+  }
+  req.end();
+  return () => req.destroy();
+}
+
 export const dockerInternals = { safeContainerId, canonicalRepository, canonicalTag, distributionPath };

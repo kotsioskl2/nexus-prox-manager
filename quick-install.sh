@@ -2,7 +2,8 @@
 # One-command pull-and-install (or auto-update) from GitHub without git clone.
 # Usage:
 #   Public repo:  curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash
-#   Pinned tag:   NEXUS_VERSION=v2.14.0 curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash
+#   Pinned tag:   curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | NEXUS_VERSION=v2.15.0 bash
+#   Pre-built:    curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | NEXUS_USE_GHCR=true bash
 #   Private repo: export GITHUB_TOKEN=YOUR_TOKEN
 #                 curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash
 set -Eeuo pipefail
@@ -12,6 +13,7 @@ OWNER="${GITHUB_OWNER:-kotsioskl2}"
 REPO="${GITHUB_REPO:-nexus-prox-manager}"
 BRANCH="${GITHUB_BRANCH:-main}"
 VERSION="${NEXUS_VERSION:-}"
+USE_GHCR="${NEXUS_USE_GHCR:-}"
 INSTALL_DIR="${NEXUS_INSTALL_DIR:-/opt/nexus}"
 
 if [[ ! "$OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
@@ -35,6 +37,10 @@ else
     exit 2
   fi
   REF_LABEL="branch ${BRANCH}"
+fi
+if [[ -n "$USE_GHCR" && "$USE_GHCR" != "true" && "$USE_GHCR" != "false" ]]; then
+  echo "ERROR: Invalid NEXUS_USE_GHCR (expected true or false)."
+  exit 2
 fi
 if [[ -z "$INSTALL_DIR" || "$INSTALL_DIR" == "/" || "$INSTALL_DIR" != /* || "$INSTALL_DIR" == *$'\n'* || "$INSTALL_DIR" == *$'\r'* || "$INSTALL_DIR" =~ (^|/)\.\.?(/|$) ]]; then
   echo "ERROR: NEXUS_INSTALL_DIR must be a safe absolute path (not / and no . or .. path segments)."
@@ -174,13 +180,22 @@ cd "$INSTALL_DIR"
 chmod +x install.sh setup-live.sh run.sh deploy-to-lxc.sh publish-github.sh quick-install.sh scripts/release-check.sh
 
 if [[ -f .env && "$(get_env APP_MODE)" == "live" ]]; then
-  echo "==> Existing live configuration detected. Rebuilding and restarting automatically..."
-  ./run.sh start
+  EFFECTIVE_GHCR="${USE_GHCR:-$(get_env NEXUS_USE_GHCR)}"
+  if [[ "$EFFECTIVE_GHCR" == "true" && -f docker-compose.ghcr.yml ]]; then
+    echo "==> Existing live configuration detected. Pulling GHCR image and restarting automatically..."
+  else
+    echo "==> Existing live configuration detected. Rebuilding and restarting automatically..."
+  fi
+  if [[ -n "$USE_GHCR" ]]; then
+    NEXUS_USE_GHCR="$USE_GHCR" ./run.sh start
+  else
+    ./run.sh start
+  fi
   APP_PORT="$(get_env PORT)"
   APP_PORT="${APP_PORT:-8091}"
   echo "==> Waiting for health check on http://127.0.0.1:${APP_PORT}/api/health (up to 30s)..."
   HEALTH_OK=false
-  for attempt in $(seq 1 15); do
+  for _ in $(seq 1 15); do
     if curl -fsS --max-time 3 "http://127.0.0.1:${APP_PORT}/api/health"; then
       echo
       HEALTH_OK=true
@@ -196,6 +211,9 @@ if [[ -f .env && "$(get_env APP_MODE)" == "live" ]]; then
   echo "==> NEXUS updated! Open http://<YOUR-LXC-IP>:${APP_PORT}/ and press Ctrl+Shift+R."
 else
   echo "==> First-time setup: launching interactive live installer..."
+  if [[ -n "$USE_GHCR" ]]; then
+    echo "NOTE: NEXUS_USE_GHCR=${USE_GHCR} requested; after ./install.sh finishes, add NEXUS_USE_GHCR=${USE_GHCR} to ${INSTALL_DIR}/.env to use pre-built GHCR images on ./run.sh start/update."
+  fi
   if [[ -t 0 ]]; then
     ./install.sh
   elif (: </dev/tty) 2>/dev/null; then

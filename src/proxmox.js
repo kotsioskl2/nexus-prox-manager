@@ -605,6 +605,39 @@ export async function getResourceDetails({ node, type, vmid }) {
   };
 }
 
+export function validateResourceSettings({ description, tags, onboot } = {}) {
+  const body = {};
+  if (description !== undefined) {
+    if (typeof description !== 'string' || description.length > 1000) throw new Error('Description must be text of 1000 characters or fewer.');
+    body.description = description;
+  }
+  if (tags !== undefined) {
+    if (typeof tags !== 'string' || tags.length > 200) throw new Error('Tags must be 200 characters or fewer.');
+    const normalized = tags
+      .split(/[;,\s]+/)
+      .map(t => t.trim().toLowerCase())
+      .filter(Boolean);
+    if (normalized.length > 16) throw new Error('Use at most 16 tags.');
+    for (const tag of normalized) {
+      if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(tag)) throw new Error(`Invalid tag "${tag}". Use letters, numbers, dot, underscore or hyphen.`);
+    }
+    body.tags = [...new Set(normalized)].join(';');
+  }
+  if (onboot !== undefined) {
+    if (typeof onboot !== 'boolean' && onboot !== 0 && onboot !== 1) throw new Error('onboot must be true or false.');
+    body.onboot = onboot === true || onboot === 1 ? 1 : 0;
+  }
+  if (!Object.keys(body).length) throw new Error('Provide at least one field to update (description, tags, or onboot).');
+  return body;
+}
+
+export async function updateResourceSettings({ node, type, vmid, description, tags, onboot }) {
+  const safeNode = safeNodeName(node), safeType = safeResourceType(type), safeId = safeVmid(vmid);
+  const body = validateResourceSettings({ description, tags, onboot });
+  await pveRequest(`/nodes/${safeNode}/${safeType}/${safeId}/config`, { method: 'PUT', body });
+  return { accepted: true, node, type: safeType, vmid: safeId, updated: body };
+}
+
 export async function createResourceSnapshot({ node, type, vmid, name, description = '' }) {
   const safeNode = safeNodeName(node), safeType = safeResourceType(type), safeId = safeVmid(vmid);
   if (typeof name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/.test(name)) throw new Error('Snapshot name must be 1–40 characters using letters, numbers, _ or -; it must start with a letter or number.');

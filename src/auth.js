@@ -156,6 +156,18 @@ export function destroySession(req) {
   }
 }
 
+export function revokeAllSessions({ keepCurrent = true } = {}) {
+  loadSessions();
+  const revoked = sessions.size;
+  sessions.clear();
+  if (keepCurrent) {
+    const cookie = createSession();
+    return { revoked, cookie };
+  }
+  persistSessions();
+  return { revoked, cookie: clearSessionCookie() };
+}
+
 export function sessionStats() {
   loadSessions();
   for (const [idHash, expiry] of sessions.entries()) {

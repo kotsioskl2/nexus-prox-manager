@@ -8,15 +8,15 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
-  Moon,
+  Palette,
   RefreshCw,
   Search,
   Settings,
   SlidersHorizontal,
-  Sun,
   X,
 } from 'lucide-react';
 import { cn } from '../lib/format';
+import { ACCENTS, SURFACES, type AccentId, type DensityMode, type SurfaceTheme } from '../lib/theme';
 import { BrandMark } from './LoginView';
 import type { StatusResponse, ViewId } from '../types';
 
@@ -58,8 +58,14 @@ export function AppShell({
   onRefresh,
   onOpenPalette,
   onLogout,
-  theme,
-  onToggleTheme,
+  surface,
+  accent,
+  density,
+  cpuPct = 0,
+  memPct = 0,
+  onChangeSurface,
+  onChangeAccent,
+  onChangeDensity,
   children,
 }: {
   view: ViewId;
@@ -77,20 +83,30 @@ export function AppShell({
   onRefresh: () => void;
   onOpenPalette: () => void;
   onLogout: () => void;
-  theme: 'dark' | 'light';
-  onToggleTheme: () => void;
+  surface: SurfaceTheme;
+  accent: AccentId;
+  density: DensityMode;
+  cpuPct?: number;
+  memPct?: number;
+  onChangeSurface: (s: SurfaceTheme) => void;
+  onChangeAccent: (a: AccentId) => void;
+  onChangeDensity: (d: DensityMode) => void;
   children: React.ReactNode;
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
+  const [paletteMenuOpen, setPaletteMenuOpen] = useState(false);
 
   useEffect(() => {
-    if (!moreOpen) return;
+    if (!moreOpen && !paletteMenuOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMoreOpen(false);
+      if (e.key === 'Escape') {
+        setMoreOpen(false);
+        setPaletteMenuOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [moreOpen]);
+  }, [moreOpen, paletteMenuOpen]);
 
   const countFor = (id: ViewId) => {
     if (id === 'compute') return guestCount;
@@ -144,7 +160,7 @@ export function AppShell({
                     className={cn(
                       'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-medium transition-all cursor-pointer',
                       active
-                        ? 'bg-cyan-400/12 text-cyan-300 shadow-[inset_2px_0_0_#22d3ee]'
+                        ? 'accent-nav-active'
                         : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-slate-500/[0.08]'
                     )}
                   >
@@ -177,7 +193,7 @@ export function AppShell({
                     className={cn(
                       'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-medium transition-all cursor-pointer',
                       active
-                        ? 'bg-cyan-400/12 text-cyan-300 shadow-[inset_2px_0_0_#22d3ee]'
+                        ? 'accent-nav-active'
                         : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-slate-500/[0.08]'
                     )}
                   >
@@ -191,21 +207,39 @@ export function AppShell({
         </nav>
 
         <div className="p-3 border-t border-[var(--border)] space-y-2">
-          <div className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]">
-            <span
-              className={cn(
-                'w-2 h-2 rounded-full shrink-0',
-                nodeOnline
-                  ? 'bg-emerald-400 shadow-[0_0_0_4px_rgba(52,211,153,0.16)]'
-                  : 'bg-amber-400 shadow-[0_0_0_4px_rgba(251,191,36,0.16)]'
-              )}
-            />
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-[var(--text)] truncate">{nodeName || 'Proxmox'}</div>
-              <div className="text-[11px] text-[var(--text-soft)] truncate">
-                {status?.demo ? 'Demo mode' : nodeOnline ? 'Live & online' : connecting ? 'Connecting…' : 'Offline'}
+          <div className="px-3 py-2.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] space-y-2.5">
+            <div className="flex items-center gap-2.5">
+              <span
+                className={cn(
+                  'w-2 h-2 rounded-full shrink-0',
+                  nodeOnline
+                    ? 'bg-emerald-400 shadow-[0_0_0_4px_rgba(52,211,153,0.16)]'
+                    : 'bg-amber-400 shadow-[0_0_0_4px_rgba(251,191,36,0.16)]'
+                )}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-[var(--text)] truncate">{nodeName || 'Proxmox'}</div>
+                <div className="text-[11px] text-[var(--text-soft)] truncate">
+                  {status?.demo ? 'Demo mode' : nodeOnline ? 'Live & online' : connecting ? 'Connecting…' : 'Offline'}
+                </div>
               </div>
             </div>
+            {nodeOnline && (
+              <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[var(--border)] font-mono text-[10px] text-[var(--text-soft)] tabular-nums">
+                <div>
+                  <div className="flex justify-between mb-1"><span>CPU</span><span>{Math.round(cpuPct)}%</span></div>
+                  <div className="h-1 rounded-full bg-slate-500/20 overflow-hidden">
+                    <div className="h-full accent-bar transition-all duration-500" style={{ width: `${Math.min(100, Math.max(0, cpuPct))}%` }} />
+                  </div>
+                </div>
+                <div>
+                  <div className="flex justify-between mb-1"><span>RAM</span><span>{Math.round(memPct)}%</span></div>
+                  <div className="h-1 rounded-full bg-slate-500/20 overflow-hidden">
+                    <div className="h-full bg-emerald-400 transition-all duration-500" style={{ width: `${Math.min(100, Math.max(0, memPct))}%` }} />
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
           <div className="flex items-center justify-between px-3 py-1 font-mono text-[11px] text-[var(--text-soft)]">
             <span>NEXUS</span>
@@ -259,15 +293,99 @@ export function AppShell({
                 ? 'Connecting…'
                 : 'Offline'}
             </span>
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              aria-label="Toggle theme"
-              className="w-9 h-9 rounded-xl border border-[var(--border)] bg-[var(--panel)] text-[var(--text-muted)] hover:text-cyan-300 hover:border-cyan-400/35 flex items-center justify-center transition-colors cursor-pointer"
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setPaletteMenuOpen((v) => !v)}
+                title="Colors & appearance"
+                aria-label="Colors and appearance"
+                className="w-9 h-9 rounded-xl border border-[var(--border)] bg-[var(--panel)] text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:border-[var(--accent-border)] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Palette className="w-4 h-4" />
+              </button>
+              {paletteMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setPaletteMenuOpen(false)} />
+                  <div
+                    role="dialog"
+                    aria-label="Theme and colors"
+                    className="absolute right-0 mt-2 w-64 nexus-card p-3.5 z-40 shadow-2xl border-[var(--border-strong)] space-y-3 animate-in"
+                  >
+                    <div>
+                      <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--text-soft)] mb-2">
+                        Surface
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {SURFACES.map((s) => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => onChangeSurface(s.id)}
+                            className={cn(
+                              'px-2 py-1.5 rounded-lg text-[11px] font-medium border cursor-pointer flex flex-col items-center gap-1',
+                              surface === s.id
+                                ? 'accent-pill'
+                                : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                            )}
+                          >
+                            <span
+                              className="w-4 h-4 rounded-full border border-white/20"
+                              style={{ background: s.preview }}
+                            />
+                            {s.id === 'oled' ? 'OLED' : s.id === 'dark' ? 'Dark' : 'Light'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--text-soft)] mb-2">
+                        Accent color
+                      </div>
+                      <div className="grid grid-cols-6 gap-1.5">
+                        {ACCENTS.map((a) => (
+                          <button
+                            key={a.id}
+                            type="button"
+                            title={a.label}
+                            aria-label={`${a.label} accent`}
+                            onClick={() => onChangeAccent(a.id)}
+                            className={cn(
+                              'w-8 h-8 rounded-lg flex items-center justify-center border cursor-pointer transition-transform hover:scale-105',
+                              accent === a.id
+                                ? 'border-[var(--text)] ring-2 ring-[var(--accent-ring)]'
+                                : 'border-transparent'
+                            )}
+                            style={{ background: `linear-gradient(135deg, ${a.swatch}, ${a.secondary})` }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--text-soft)] mb-1.5">
+                        Density
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(['comfortable', 'compact'] as DensityMode[]).map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() => onChangeDensity(d)}
+                            className={cn(
+                              'py-1.5 rounded-lg text-[11px] font-medium border cursor-pointer capitalize',
+                              density === d
+                                ? 'accent-pill'
+                                : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)]'
+                            )}
+                          >
+                            {d}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
             <select
               aria-label="Auto-refresh interval"
               title="Auto-refresh interval"
