@@ -1,9 +1,10 @@
 import { validateRestoreInput } from './proxmox.js';
 
 const DAY_SECONDS = 86400;
+const finiteOrNull = (v) => (v === null || v === undefined || v === '') ? null : (Number.isFinite(Number(v)) ? Number(v) : null);
 
 function archiveIdentity(volid = '') {
-  const match = String(volid).match(/vzdump-(qemu|lxc)-(\d+)-([0-9_:-]+)\.(?:vma\.(?:zst|lzo|gz)|tar\.(?:zst|lzo|gz))$/);
+  const match = String(volid).match(/vzdump-(qemu|lxc)-(\d+)-([0-9_:-]+)\.(?:vma|tar)(?:\.(?:zst|lzo|gz))?$/);
   return match ? { type: match[1], vmid: Number(match[2]) } : { type: null, vmid: null };
 }
 
@@ -125,16 +126,16 @@ export function buildRestorePreflight({ node, type, archive, newVmid, storage = 
     if (!content.includes(requiredContent)) {
       throw new Error(`Target storage ${input.storage} does not advertise ${requiredContent} content required for this restore.`);
     }
-    const available = Number(storageStatus?.avail);
-    const total = Number(storageStatus?.total);
+    const available = finiteOrNull(storageStatus?.avail);
+    const total = finiteOrNull(storageStatus?.total);
     target = {
       storage: input.storage,
       checked: true,
       compatible: true,
       requiredContent,
       content,
-      available: Number.isFinite(available) ? available : null,
-      total: Number.isFinite(total) ? total : null,
+      available,
+      total,
     };
     warnings.push('The backup file size is not a safe estimate of restored virtual-disk capacity. Check the target storage headroom against the guest disks before restoring.');
   } else {

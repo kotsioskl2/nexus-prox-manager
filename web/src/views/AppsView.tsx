@@ -146,21 +146,21 @@ export function AppsView({
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {/* Game Manager from env */}
-        <Card className="p-5 flex flex-col justify-between gap-5 border-cyan-400/25 bg-gradient-to-br from-cyan-400/[0.06] via-[var(--panel)] to-[var(--panel)]">
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <div className="w-11 h-11 rounded-2xl bg-cyan-400/12 border border-cyan-400/25 flex items-center justify-center text-cyan-300">
-                <Gamepad2 className="w-5 h-5" />
+        {gmUrl && (
+          <Card className="p-5 flex flex-col justify-between gap-5 border-cyan-400/25 bg-gradient-to-br from-cyan-400/[0.06] via-[var(--panel)] to-[var(--panel)]">
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <div className="w-11 h-11 rounded-2xl bg-cyan-400/12 border border-cyan-400/25 flex items-center justify-center text-cyan-300">
+                  <Gamepad2 className="w-5 h-5" />
+                </div>
+                <Badge tone="green">Connected</Badge>
               </div>
-              <Badge tone={gmUrl ? 'green' : 'amber'}>{gmUrl ? 'Connected' : 'URL not set'}</Badge>
+              <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-soft)]">Existing Project</div>
+              <h2 className="text-lg font-bold text-[var(--text)] mt-0.5">Game Manager</h2>
+              <p className="text-xs text-[var(--text-muted)] mt-1.5 leading-relaxed">
+                Separate container and data — one-tap shortcut only.
+              </p>
             </div>
-            <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-soft)]">Existing Project</div>
-            <h2 className="text-lg font-bold text-[var(--text)] mt-0.5">Game Manager</h2>
-            <p className="text-xs text-[var(--text-muted)] mt-1.5 leading-relaxed">
-              Separate container and data — one-tap shortcut only.
-            </p>
-          </div>
-          {gmUrl ? (
             <a
               href={gmUrl}
               target="_blank"
@@ -169,10 +169,8 @@ export function AppsView({
             >
               Open <ExternalLink className="w-4 h-4" />
             </a>
-          ) : (
-            <Button disabled>Set GAME_MANAGER_URL in .env</Button>
-          )}
-        </Card>
+          </Card>
+        )}
 
         {bookmarks.map((b) => {
           const Icon = ICON_MAP[b.icon] || Globe;
@@ -180,7 +178,7 @@ export function AppsView({
             <Card key={b.id} className="p-5 flex flex-col justify-between gap-5 hover:border-cyan-400/35 transition-colors">
               <div>
                 <div className="flex items-center justify-between mb-4">
-                  <div className="w-11 h-11 rounded-2xl bg-white/[0.04] border border-[var(--border-strong)] flex items-center justify-center text-cyan-300">
+                  <div className="w-11 h-11 rounded-2xl bg-slate-500/[0.08] border border-[var(--border-strong)] flex items-center justify-center text-cyan-300">
                     <Icon className="w-5 h-5" />
                   </div>
                   <div className="flex items-center gap-1">
@@ -189,7 +187,7 @@ export function AppsView({
                       type="button"
                       onClick={() => openEdit(b)}
                       aria-label={`Edit ${b.name}`}
-                      className="p-1.5 rounded-lg text-[var(--text-soft)] hover:text-cyan-300 hover:bg-white/5 cursor-pointer"
+                      className="p-1.5 rounded-lg text-[var(--text-soft)] hover:text-cyan-300 hover:bg-slate-500/10 cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
@@ -197,7 +195,7 @@ export function AppsView({
                       type="button"
                       onClick={() => remove(b)}
                       aria-label={`Remove ${b.name}`}
-                      className="p-1.5 rounded-lg text-[var(--text-soft)] hover:text-rose-300 hover:bg-white/5 cursor-pointer"
+                      className="p-1.5 rounded-lg text-[var(--text-soft)] hover:text-rose-300 hover:bg-slate-500/10 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -242,7 +240,7 @@ export function AppsView({
             <input className="nexus-input" maxLength={40} placeholder="Jellyfin" value={name} onChange={(e) => setName(e.target.value)} required />
           </Field>
           <Field label="URL" hint="HTTP or HTTPS only.">
-            <input className="nexus-input font-mono text-xs" placeholder="http://192.168.2.30:8096" value={url} onChange={(e) => setUrl(e.target.value)} required />
+            <input className="nexus-input font-mono text-xs" placeholder="http://192.168.1.50:8096" value={url} onChange={(e) => setUrl(e.target.value)} required />
           </Field>
           <Field label="Description (optional)">
             <input className="nexus-input" maxLength={160} placeholder="Movies & TV streaming" value={description} onChange={(e) => setDescription(e.target.value)} />

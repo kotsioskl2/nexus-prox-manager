@@ -76,6 +76,7 @@ export function AutomationTab({
 
   async function savePolicy(e: React.FormEvent) {
     e.preventDefault();
+    if (!guests.length || !storages.length || !autoGuest || !autoStorage) return;
     if (!autoDays.length) {
       toast('Pick at least one weekday.', 'error');
       return;
@@ -143,6 +144,7 @@ export function AutomationTab({
 
   async function saveWindow(e: React.FormEvent) {
     e.preventDefault();
+    if (!primaryNode) return;
     try {
       await api('/api/automation/maintenance-windows', {
         method: 'POST',
@@ -237,7 +239,7 @@ export function AutomationTab({
             <Field label="Guest">
               <select className="nexus-input" value={autoGuest} onChange={(e) => setAutoGuest(e.target.value)} required>
                 {guests.map((g) => (
-                  <option key={g.id} value={`${g.type}:${g.node}:${g.vmid}`}>
+                  <option key={g.id || `${g.type}:${g.node}:${g.vmid}`} value={`${g.type}:${g.node}:${g.vmid}`}>
                     {g.name || `${g.type.toUpperCase()} ${g.vmid}`} ({g.vmid})
                   </option>
                 ))}
@@ -263,7 +265,7 @@ export function AutomationTab({
               </select>
             </Field>
             <div className="flex items-end">
-              <Button type="submit" variant="primary" className="w-full">
+              <Button type="submit" variant="primary" disabled={!guests.length || !storages.length} className="w-full">
                 <Clock className="w-4 h-4" /> Save schedule
               </Button>
             </div>
@@ -297,12 +299,25 @@ export function AutomationTab({
             automation.policies.map((p) => (
               <div key={p.id} className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <strong className="text-sm text-[var(--text)]">{p.label || `Guest ${p.vmid}`}</strong>
                     <Badge tone={p.enabled ? 'green' : 'slate'}>{p.enabled ? 'Active' : 'Paused'}</Badge>
+                    {p.lastResult && (
+                      <Badge
+                        tone={
+                          p.lastResult === 'accepted' || p.lastResult === 'simulated'
+                            ? 'green'
+                            : p.lastResult === 'running'
+                            ? 'cyan'
+                            : 'red'
+                        }
+                      >
+                        {p.lastResult}
+                      </Badge>
+                    )}
                   </div>
                   <div className="text-xs text-[var(--text-muted)] mt-0.5">
-                    {p.type.toUpperCase()} {p.vmid} → {p.storage} · {p.time} · {formatDays(p.days)}
+                    {(p.type || 'qemu').toUpperCase()} {p.vmid} → {p.storage} · {p.time} · {formatDays(p.days)}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -384,7 +399,7 @@ export function AutomationTab({
               <option value="480">8 hours</option>
             </select>
             <input className="nexus-input col-span-2" placeholder="Optional notes" value={mwNotes} onChange={(e) => setMwNotes(e.target.value)} />
-            <Button type="submit" variant="secondary" className="col-span-2">Plan window</Button>
+            <Button type="submit" variant="secondary" disabled={!primaryNode} className="col-span-2">Plan window</Button>
           </form>
           <div className="space-y-2 max-h-64 overflow-y-auto">
             {(automation?.maintenanceWindows || []).map((w) => (
@@ -397,11 +412,11 @@ export function AutomationTab({
                   <Badge tone={w.status === 'completed' ? 'green' : w.status === 'cancelled' ? 'slate' : 'cyan'}>{w.status}</Badge>
                   {w.status === 'scheduled' && (
                     <>
-                      <button type="button" onClick={() => updateWindow(w.id, 'completed')} title="Mark completed" className="p-1.5 rounded-lg hover:bg-white/10 text-emerald-300 cursor-pointer"><CheckCircle2 className="w-3.5 h-3.5" /></button>
-                      <button type="button" onClick={() => updateWindow(w.id, 'cancelled')} title="Cancel window" className="p-1.5 rounded-lg hover:bg-white/10 text-amber-300 cursor-pointer"><X className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => updateWindow(w.id, 'completed')} title="Mark completed" className="p-1.5 rounded-lg hover:bg-slate-500/15 text-emerald-300 cursor-pointer"><CheckCircle2 className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => updateWindow(w.id, 'cancelled')} title="Cancel window" className="p-1.5 rounded-lg hover:bg-slate-500/15 text-amber-300 cursor-pointer"><X className="w-3.5 h-3.5" /></button>
                     </>
                   )}
-                  <button type="button" onClick={() => deleteWindow(w.id)} title="Delete window" className="p-1.5 rounded-lg hover:bg-white/10 text-rose-300 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
+                  <button type="button" onClick={() => deleteWindow(w.id)} title="Delete window" className="p-1.5 rounded-lg hover:bg-slate-500/15 text-rose-300 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
                 </div>
               </div>
             ))}

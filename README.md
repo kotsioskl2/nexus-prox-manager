@@ -46,9 +46,9 @@ NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homel
 ### Security, diagnostics and UI
 - Live-mode administrator login with full-screen overlay, scrypt password hashing, persistent SHA-256-hashed sessions (`/data/sessions.json`, mode `0600`, surviving container restarts without storing raw session IDs), session cookies (`SameSite=Strict`, optional `Secure`), bounded login throttling and exact same-origin `Origin` checks on login, logout and live-mode writes.
 - Backend-only Proxmox and PBS API tokens; allow-listed, validated mutations; persistent audit log under `NEXUS_DATA_DIR` (`/data`).
-- Read-only deployment diagnostics on Settings (mode, credentials completeness, auth, HTTPS, optional PBS/Docker, Compose path, `/data` access and webhook) without exposing secret values, plus secret-free JSON state export (`GET /api/export-state`) and cached GitHub update check (`GET /api/update-check`).
-- 100% offline-ready React UI with self-hosted `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@xterm/xterm`, and `@novnc/novnc`, plus dark/light theme support with tuned contrast variables for badges and Recharts graphs.
-- Non-root container user (`node`), read-only root filesystem, dropped Linux capabilities and `no-new-privileges`.
+- Read-only deployment diagnostics on Settings (mode, credentials completeness, auth, HTTPS, optional PBS/Docker, Compose path, `/data` access and webhook) without exposing secret values, plus secret-free JSON state export (`GET /api/export-state`) and optional cached GitHub update check (`GET /api/update-check`).
+- Offline-ready React UI (`web/`) with self-hosted `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@xterm/xterm`, and `@novnc/novnc` (`1.7.0`), plus dark/light theme support with tuned contrast variables for badges and Recharts graphs. *(Caveat: the legacy fallback UI in `public/` still references pinned CDN assets for xterm.js/noVNC and Google Fonts, and the optional `GET /api/update-check` endpoint makes a cached outbound request to GitHub when invoked.)*
+- Non-root container user (`node`), read-only root filesystem, dropped Linux capabilities, `json-file` log rotation and `no-new-privileges`.
 
 NEXUS deliberately does **not** expose a Proxmox host shell, arbitrary Docker `exec`, disk formatting, storage-pool creation/deletion, firewall/SDN/network editing, guest deletion, backup overwrite/auto-deletion, Docker container/volume deletion or automatic Compose rollback. See [docs-ROADMAP.md](docs-ROADMAP.md) and [docs-SECURITY.md](docs-SECURITY.md).
 
@@ -58,13 +58,19 @@ Requires Docker Engine and the Docker Compose v2 plugin on the Docker LXC.
 
 ### Fastest — pull straight from GitHub (no `git clone`)
 
-Downloads the latest `main` release directly into `/opt/nexus`, preserves any existing `.env`, CA certs, and `nexus_data` volume, and either rebuilds automatically (if already in live mode) or launches `./install.sh` (on first install):
+Downloads the latest `main` release directly into `/opt/nexus` (or pin a specific release tag with `NEXUS_VERSION=v2.14.0`), preserves any existing `.env`, `.env.*`, CA certs (`*.pem`/`*.crt`/`*.key`), `docker-compose.local.yml`, and `nexus_data` volume, backs up modified Compose files, and either rebuilds automatically (if already in live mode, waiting up to 30s for `/api/health`) or launches `./install.sh` (on first install):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash
 ```
 
-*(If the repository is private, run `export GITHUB_TOKEN=YOUR_READ_ONLY_TOKEN` first and add `-H "Authorization: Bearer $GITHUB_TOKEN"` to `curl`, or use Option A/B below.)*
+To pin a tagged release:
+
+```bash
+NEXUS_VERSION=v2.14.0 curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash
+```
+
+*(If the repository is private, run `export GITHUB_TOKEN=YOUR_READ_ONLY_TOKEN` first; `quick-install.sh` passes the token to `curl` via stdin config rather than CLI arguments.)*
 
 ### Option A — Deploy from your local PC
 
@@ -81,7 +87,7 @@ From Windows PowerShell (requires OpenSSH and `tar` in `PATH`):
 .\deploy-to-lxc.ps1 USER@DOCKER-LXC-IP
 ```
 
-Both scripts copy the project to `~/nexus-server-manager` on the Docker LXC (preserving any existing remote `.env`), verify Docker Compose v2 is installed, and launch the interactive `./install.sh` live installer. Neither script references or modifies Game Manager.
+Both scripts copy the project to `/opt/nexus` on the Docker LXC by default (pass an optional second argument such as `nexus-server-manager` to target a different path under `$HOME`), exclude local secrets/certs/`web/node_modules`/`web/dist` while preserving `.env.example`, verify Docker Compose v2 is installed, and either rebuild automatically (`./run.sh start` if remote `APP_MODE=live`) or launch the interactive `./install.sh` live installer. Neither script references or modifies Game Manager.
 
 ### Option B — Run directly on the Docker LXC
 
@@ -111,14 +117,26 @@ To run the simulated demo instead on a fresh checkout (without contacting Proxmo
 ./run.sh update
 ```
 
-`./run.sh update` runs `git pull --ff-only` when inside a Git checkout, then rebuilds the container with the active Compose overrides (`docker-compose.ca.yml` and/or `docker-compose.docker.yml`).
+`./run.sh update` runs `git pull --ff-only` when inside a Git checkout (or prints the `quick-install.sh` command when `.git` is absent), then rebuilds the container with the active Compose overrides (`docker-compose.ca.yml`, `docker-compose.docker.yml`, and optional `docker-compose.local.yml`).
 
 ## Self-signed or private Proxmox / PBS certificates
 
 NEXUS always validates TLS certificates (`rejectUnauthorized: true`).
 
-- **Proxmox VE:** Pass the CA certificate file path when prompted by `./install.sh`. It stores `PVE_CA_HOST_PATH` and `PVE_CA_FILE=/run/secrets/pve-ca.pem` in `.env`, and both `./install.sh` and `./run.sh` automatically include `docker-compose.ca.yml` to mount the certificate read-only.
-- **Proxmox Backup Server:** Mount the PBS CA certificate read-only into the container (for example `/etc/ssl/private/pbs-ca.pem:/run/secrets/pbs-ca.pem:ro`) under the `nexus` service in `docker-compose.yml` (keeping `nexus_data:/data`), set `PBS_CA_FILE=/run/secrets/pbs-ca.pem` in `.env`, and run `./run.sh restart`.
+- **Proxmox VE:** Pass the CA certificate file path when prompted by `./install.sh`. It stores `PVE_CA_HOST_PATH` and `PVE_CA_FILE=/run/secrets/pve-ca.pem` in `.env`, and both `./install.sh` and `./run.sh` automatically include `docker-compose.ca.yml` to mount the certificate read-only. Public CA certificate files must be readable by container user `node` (UID 1000, typically `chmod 0644`).
+- **Proxmox Backup Server:** Place the public PBS CA certificate at `/opt/nexus/pbs-ca.pem` with permissions `0644`, create an untracked `docker-compose.local.yml` (preserved automatically by `quick-install.sh` and loaded automatically by `./run.sh` and `./setup-live.sh`):
+
+  ```yaml
+  services:
+    nexus:
+      volumes:
+        - type: bind
+          source: /opt/nexus/pbs-ca.pem
+          target: /run/secrets/pbs-ca.pem
+          read_only: true
+  ```
+
+  Set `PBS_CA_FILE=/run/secrets/pbs-ca.pem` in `.env`, then run `./run.sh start` (or `./run.sh restart`).
 
 ## Enable optional Docker control
 
@@ -153,7 +171,8 @@ To disable it later without affecting existing Docker workloads:
 | Variable | Purpose |
 |---|---|
 | `APP_MODE` | `demo` (`.env.example` default) or `live` (set by `./install.sh`) |
-| `HOST` / `PORT` | Bind address and port (default `0.0.0.0:8091`) |
+| `HOST` / `PORT` / `NEXUS_BIND_HOST` | Bind address/port inside container (`0.0.0.0:8091`) and host interface mapping (`NEXUS_BIND_HOST`, default `0.0.0.0`) |
+| `TZ` | Container IANA timezone (default `UTC`, e.g. `Europe/Nicosia`) used for scheduled backups and timestamps |
 | `APP_USER` | NEXUS login username in live mode |
 | `APP_PASSWORD_HASH` | scrypt salt/hash created by `setup-live.sh` or `node src/password.js` |
 | `SESSION_SECRET` | Random session signing secret (32+ characters) |
@@ -176,6 +195,19 @@ To disable it later without affecting existing Docker workloads:
 | `ALERT_CPU_THRESHOLD` / `ALERT_MEMORY_THRESHOLD` / `ALERT_STORAGE_THRESHOLD` | Alert thresholds in percent (default `90`) |
 | `ALLOW_SNAPSHOT_ROLLBACK` | Set `true` only after reviewing rollback risk and ACLs |
 | `ALLOW_FORCE_STOP` | Set `true` only if immediate hard stop should be allowed |
+
+### Persisted files under `/data` (`nexus_data` volume)
+
+| File | Contents |
+|---|---|
+| `audit.jsonl` | Bounded structured audit trail of management actions |
+| `sessions.json` | Active session expiry map keyed by SHA-256 session-ID hashes only (mode `0600`) |
+| `backup-policies.json` | Recurring scheduled backup policies |
+| `metrics.jsonl` | Persisted CPU/RAM/storage metric samples |
+| `alert-state.json` / `alerts.json` | Active threshold-alert state and acknowledgement/resolution history |
+| `maintenance-windows.json` | Planned per-node maintenance windows and reminder state |
+| `bookmarks.json` | Custom HTTP/HTTPS App Launcher bookmarks (up to 50 entries, mode `0600`) |
+| `compose-update-history.json` | Bounded Compose update outcomes, config SHA-256 fingerprints and runtime references |
 
 ## Publish to GitHub
 
@@ -223,4 +255,4 @@ The automated test suite (`npm test`, 83 tests) runs on Linux (`ubuntu-latest` C
 
 ## Commercial distribution readiness
 
-See [COMMERCIAL_READINESS.md](COMMERCIAL_READINESS.md). No project-wide license is granted until an explicit license or EULA is approved and added. Run `./scripts/release-check.sh` on Linux/macOS to generate test, syntax, dependency audit and CycloneDX SBOM evidence.
+See [COMMERCIAL_READINESS.md](COMMERCIAL_READINESS.md). No project-wide license is granted until an explicit license or EULA is approved and added. Run `./scripts/release-check.sh` on Linux/macOS to generate test, JavaScript/shell syntax, `web/` typecheck/build, dependency audit and CycloneDX SBOM evidence (root and `web/`). Tagged GitHub releases also publish `SHA256SUMS` alongside the `.zip` and `.tar.gz` archives.

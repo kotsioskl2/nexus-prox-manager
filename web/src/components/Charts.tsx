@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import {
   Area,
   AreaChart,
@@ -10,6 +10,9 @@ import {
 } from 'recharts';
 import { formatBytes } from '../lib/format';
 import type { RrdSample } from '../types';
+
+const num = (v: unknown): number | null =>
+  v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null;
 
 function formatTick(time: number, timeframe: string): string {
   const d = new Date(time);
@@ -28,14 +31,24 @@ export function CpuMemoryChart({
   timeframe: string;
   height?: number;
 }) {
+  const uid = useId().replace(/:/g, '');
+  const cpuGradId = `nxCpuGrad-${uid}`;
+  const memGradId = `nxMemGrad-${uid}`;
+
   const data = samples
-    .filter((s) => Number.isFinite(Number(s.time)))
-    .map((s) => ({
-      time: Number(s.time),
-      label: formatTick(Number(s.time), timeframe),
-      cpu: Number.isFinite(Number(s.cpuPercent)) ? Number(Number(s.cpuPercent).toFixed(1)) : null,
-      memory: Number.isFinite(Number(s.memoryPercent)) ? Number(Number(s.memoryPercent).toFixed(1)) : null,
-    }));
+    .map((s) => {
+      const t = num(s.time);
+      if (t === null) return null;
+      const cpuVal = num(s.cpuPercent);
+      const memVal = num(s.memoryPercent);
+      return {
+        time: t,
+        label: formatTick(t, timeframe),
+        cpu: cpuVal !== null ? Number(cpuVal.toFixed(1)) : null,
+        memory: memVal !== null ? Number(memVal.toFixed(1)) : null,
+      };
+    })
+    .filter((d): d is NonNullable<typeof d> => d !== null);
 
   if (data.length < 2) {
     return (
@@ -50,11 +63,11 @@ export function CpuMemoryChart({
       <ResponsiveContainer width="100%" height="100%">
         <AreaChart data={data} margin={{ top: 10, right: 12, left: -16, bottom: 0 }}>
           <defs>
-            <linearGradient id="nxCpuGrad" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={cpuGradId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#22d3ee" stopOpacity={0.28} />
               <stop offset="100%" stopColor="#22d3ee" stopOpacity={0} />
             </linearGradient>
-            <linearGradient id="nxMemGrad" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={memGradId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#10b981" stopOpacity={0.24} />
               <stop offset="100%" stopColor="#10b981" stopOpacity={0} />
             </linearGradient>
@@ -84,8 +97,8 @@ export function CpuMemoryChart({
             }}
             formatter={(value: any, name: any) => [`${value ?? '—'}%`, name === 'cpu' ? 'CPU' : 'Memory']}
           />
-          <Area type="monotone" dataKey="cpu" stroke="#22d3ee" strokeWidth={2} fill="url(#nxCpuGrad)" dot={false} connectNulls />
-          <Area type="monotone" dataKey="memory" stroke="#10b981" strokeWidth={2} fill="url(#nxMemGrad)" dot={false} connectNulls />
+          <Area type="monotone" dataKey="cpu" stroke="#22d3ee" strokeWidth={2} fill={`url(#${cpuGradId})`} dot={false} connectNulls />
+          <Area type="monotone" dataKey="memory" stroke="#10b981" strokeWidth={2} fill={`url(#${memGradId})`} dot={false} connectNulls />
         </AreaChart>
       </ResponsiveContainer>
     </div>
@@ -101,13 +114,20 @@ export function StorageAreaChart({
   timeframe: string;
   height?: number;
 }) {
+  const uid = useId().replace(/:/g, '');
+  const diskGradId = `nxDiskGrad-${uid}`;
+
   const data = samples
-    .filter((s) => Number.isFinite(Number(s.time)))
-    .map((s) => ({
-      label: formatTick(Number(s.time), timeframe),
-      used: Number.isFinite(Number(s.used)) ? Number(s.used) : null,
-      total: Number.isFinite(Number(s.total)) ? Number(s.total) : null,
-    }));
+    .map((s) => {
+      const t = num(s.time);
+      if (t === null) return null;
+      return {
+        label: formatTick(t, timeframe),
+        used: num(s.used),
+        total: num(s.total),
+      };
+    })
+    .filter((d): d is NonNullable<typeof d> => d !== null);
 
   if (data.length < 2) {
     return (
@@ -122,7 +142,7 @@ export function StorageAreaChart({
       <ResponsiveContainer width="100%" height="100%">
         <AreaChart data={data} margin={{ top: 10, right: 12, left: -4, bottom: 0 }}>
           <defs>
-            <linearGradient id="nxDiskGrad" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={diskGradId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#f59e0b" stopOpacity={0.3} />
               <stop offset="100%" stopColor="#f59e0b" stopOpacity={0} />
             </linearGradient>
@@ -151,7 +171,7 @@ export function StorageAreaChart({
             }}
             formatter={(value: any) => [formatBytes(value), 'Used']}
           />
-          <Area type="monotone" dataKey="used" stroke="#f59e0b" strokeWidth={2} fill="url(#nxDiskGrad)" dot={false} connectNulls />
+          <Area type="monotone" dataKey="used" stroke="#f59e0b" strokeWidth={2} fill={`url(#${diskGradId})`} dot={false} connectNulls />
         </AreaChart>
       </ResponsiveContainer>
     </div>

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Loader2, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, X, XCircle } from 'lucide-react';
 import { api } from '../lib/api';
 import { Badge, Button } from './ui';
 
@@ -14,7 +14,7 @@ export function TaskMonitor({
   title?: string;
   onClose: () => void;
 }) {
-  const [status, setStatus] = useState<'running' | 'ok' | 'error'>('running');
+  const [status, setStatus] = useState<'running' | 'ok' | 'warning' | 'error'>('running');
   const [exitStatus, setExitStatus] = useState('');
   const [lines, setLines] = useState<string[]>([]);
   const logRef = useRef<HTMLPreElement | null>(null);
@@ -23,6 +23,7 @@ export function TaskMonitor({
     if (!upid || !node) return;
     let cancelled = false;
     let timer: number | null = null;
+    let errorCount = 0;
     setStatus('running');
     setExitStatus('');
     setLines([]);
@@ -40,22 +41,29 @@ export function TaskMonitor({
           `/api/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid!)}`
         );
         if (cancelled) return;
+        errorCount = 0;
         const rawLog = Array.isArray(res.log) ? res.log : [];
         const formatted = rawLog.map((l: any) => (typeof l === 'string' ? l : l?.t || l?.text || ''));
         setLines(formatted);
         const st = res.status?.status || '';
-        const exit = res.status?.exitstatus || '';
+        const exit = String(res.status?.exitstatus || '');
         if (st === 'stopped') {
           setExitStatus(exit || 'stopped');
-          setStatus(exit === 'OK' ? 'ok' : 'error');
+          if (exit === 'OK') setStatus('ok');
+          else if (/^WARNINGS:/i.test(exit)) setStatus('warning');
+          else setStatus('error');
           return;
         }
         timer = window.setTimeout(poll, 2000);
       } catch (err: any) {
-        if (!cancelled) {
-          setExitStatus(err.message || 'Unable to poll task');
-          setStatus('error');
+        if (cancelled) return;
+        errorCount += 1;
+        if (errorCount <= 3) {
+          timer = window.setTimeout(poll, errorCount * 2000);
+          return;
         }
+        setExitStatus(err.message || 'Unable to poll task');
+        setStatus('error');
       }
     }
     poll();
@@ -81,11 +89,13 @@ export function TaskMonitor({
             <Loader2 className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
           ) : status === 'ok' ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : status === 'warning' ? (
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
           ) : (
             <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
           )}
           <span className="text-sm font-semibold text-[var(--text)] truncate">{title}</span>
-          <Badge tone={status === 'ok' ? 'green' : status === 'error' ? 'red' : 'cyan'}>
+          <Badge tone={status === 'ok' ? 'green' : status === 'warning' ? 'amber' : status === 'error' ? 'red' : 'cyan'}>
             {status === 'running' ? 'Running…' : exitStatus || status}
           </Badge>
         </div>
@@ -95,7 +105,7 @@ export function TaskMonitor({
       </div>
       <pre
         ref={logRef}
-        className="p-3 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 max-h-52 overflow-auto whitespace-pre-wrap break-words"
+        className="dark-surface p-3 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 max-h-52 overflow-auto whitespace-pre-wrap break-words"
       >
         {lines.length ? lines.join('\n') : 'Waiting for Proxmox task output…'}
       </pre>

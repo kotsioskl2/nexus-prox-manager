@@ -67,8 +67,8 @@ export function OverviewView({
   const memTotal = Number(details.memory?.total ?? primaryNode?.maxmem ?? 0);
   const memPct = pct(memUsed, memTotal);
   const primaryStorage = storages.find((s) => s.storage === 'local-lvm') || storages[0];
-  const diskUsed = Number(primaryStorage?.disk ?? details.rootfs?.used ?? 0);
-  const diskTotal = Number(primaryStorage?.maxdisk ?? details.rootfs?.total ?? 0);
+  const diskUsed = Number(primaryStorage?.disk ?? primaryStorage?.used ?? details.rootfs?.used ?? 0);
+  const diskTotal = Number(primaryStorage?.maxdisk ?? primaryStorage?.total ?? details.rootfs?.total ?? 0);
   const diskPct = pct(diskUsed, diskTotal);
   const uptimeSec = Number(details.uptime ?? primaryNode?.uptime ?? 0);
 
@@ -107,11 +107,15 @@ export function OverviewView({
   }, [readyCount]);
 
   const avg = (key: 'cpuPercent' | 'memoryPercent') => {
-    const vals = samples.map((s) => Number(s[key])).filter(Number.isFinite);
+    const vals = samples
+      .map((s) => (s[key] != null && Number.isFinite(Number(s[key])) ? Number(s[key]) : null))
+      .filter((v): v is number => v !== null);
     return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
   };
   const peakCpu = (() => {
-    const vals = samples.map((s) => Number(s.cpuPercent)).filter(Number.isFinite);
+    const vals = samples
+      .map((s) => (s.cpuPercent != null && Number.isFinite(Number(s.cpuPercent)) ? Number(s.cpuPercent) : null))
+      .filter((v): v is number => v !== null);
     return vals.length ? Math.max(...vals) : null;
   })();
 
@@ -129,7 +133,7 @@ export function OverviewView({
           <p className="text-sm text-[var(--text-muted)] mt-1">
             {status?.demo
               ? 'Preview mode — sample homelab metrics shown.'
-              : `Live Proxmox VE ${overview?.version?.version || ''} · ${nodes.length} node${nodes.length === 1 ? '' : 's'} · ${guests.length} guest${guests.length === 1 ? '' : 's'}`}
+              : `Live Proxmox VE${overview?.version?.version ? ` ${overview.version.version}` : ''} · ${nodes.length} node${nodes.length === 1 ? '' : 's'} · ${guests.length} guest${guests.length === 1 ? '' : 's'}`}
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -340,10 +344,17 @@ export function OverviewView({
             </div>
           }
         />
-        {rrdErr ? (
+        {rrdErr && samples.length < 2 ? (
           <EmptyState title="History unavailable" description={rrdErr} />
         ) : (
-          <CpuMemoryChart samples={samples} timeframe={timeframe} />
+          <>
+            {rrdErr && (
+              <div className="text-xs px-3 py-2 mb-3 rounded-lg border border-amber-400/25 bg-amber-400/10 text-amber-200">
+                Refresh failed ({rrdErr}) — showing last valid samples.
+              </div>
+            )}
+            <CpuMemoryChart samples={samples} timeframe={timeframe} />
+          </>
         )}
         <div className="flex flex-wrap items-center justify-between gap-3 mt-4 pt-3 border-t border-[var(--border)] text-xs text-[var(--text-muted)]">
           <div className="flex items-center gap-4">
@@ -378,7 +389,7 @@ export function OverviewView({
                 const gRam = pct(g.mem, g.maxmem);
                 return (
                   <div
-                    key={g.id}
+                    key={g.id || `${g.type}:${g.node}:${g.vmid}`}
                     className="p-3.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] hover:border-cyan-400/35 transition-all"
                   >
                     <button
@@ -438,16 +449,18 @@ export function OverviewView({
             {storages.length ? (
               <div className="space-y-3">
                 {storages.slice(0, 4).map((s) => {
-                  const p = pct(s.disk, s.maxdisk);
+                  const sUsed = s.disk ?? s.used;
+                  const sTotal = s.maxdisk ?? s.total;
+                  const p = pct(sUsed, sTotal);
                   return (
-                    <div key={s.id}>
+                    <div key={s.id || `${s.node}:${s.storage}`}>
                       <div className="flex items-center justify-between text-xs mb-1">
                         <span className="font-medium text-[var(--text)] truncate">{s.storage}</span>
                         <span className="font-mono text-[var(--text-muted)] tabular-nums">{Math.round(p)}%</span>
                       </div>
                       <Meter value={p} tone="amber" />
                       <div className="text-[11px] text-[var(--text-soft)] mt-1 tabular-nums">
-                        {formatBytes(s.disk)} of {formatBytes(s.maxdisk)}
+                        {formatBytes(sUsed)} of {formatBytes(sTotal)}
                       </div>
                     </div>
                   );
@@ -471,11 +484,18 @@ export function OverviewView({
             {overview?.tasks?.length ? (
               <div className="space-y-2.5">
                 {overview.tasks.slice(0, 4).map((t) => {
-                  const ok = !t.status || t.status === 'OK';
+                  const statusStr = String(t.status || '');
+                  const iconCls = !statusStr
+                    ? 'text-cyan-400'
+                    : statusStr === 'OK'
+                    ? 'text-emerald-400'
+                    : /^ERROR:/i.test(statusStr)
+                    ? 'text-rose-400'
+                    : 'text-amber-400';
                   return (
-                    <div key={t.upid} className="flex items-center justify-between gap-2 text-xs">
+                    <div key={t.upid || `${t.node}-${t.type}-${t.starttime}`} className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2 min-w-0">
-                        <Activity className={cn('w-3.5 h-3.5 shrink-0', ok ? 'text-emerald-400' : 'text-amber-400')} />
+                        <Activity className={cn('w-3.5 h-3.5 shrink-0', iconCls)} />
                         <span className="font-medium text-[var(--text)] truncate">
                           {t.type} {t.id ? `· ${t.id}` : ''}
                         </span>

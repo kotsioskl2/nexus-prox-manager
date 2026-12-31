@@ -11,12 +11,12 @@ RUN apk add --no-cache tzdata docker-cli docker-cli-compose \
   && docker compose version \
   && mkdir -p /data \
   && chown node:node /data
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=8091 TZ=Europe/Nicosia
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=8091 TZ=UTC
 WORKDIR /app
-COPY package.json ./
+COPY package.json package-lock.json ./
 COPY src ./src
 COPY public ./public
 COPY --from=web-builder /web/dist ./web/dist
 USER node
 EXPOSE 8091
-CMD ["npm", "start"]
+CMD ["node", "src/server.js"]

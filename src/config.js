@@ -52,6 +52,12 @@ export function validateConfig() {
   if (!['demo', 'live'].includes(config.mode)) {
     throw new Error('APP_MODE must be either "demo" or "live".');
   }
+  if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) {
+    throw new Error('PORT must be an integer between 1 and 65535.');
+  }
+  if (!Number.isInteger(config.requestTimeoutMs) || config.requestTimeoutMs < 1000 || config.requestTimeoutMs > 120000) {
+    throw new Error('PVE_TIMEOUT_MS must be an integer between 1000 and 120000.');
+  }
   if (config.composeProjectsRoot) {
     const segments = config.composeProjectsRoot.split('/').filter(Boolean);
     if (!config.composeProjectsRoot.startsWith('/') || config.composeProjectsRoot === '/' || !/^[A-Za-z0-9._/-]+$/.test(config.composeProjectsRoot) || segments.some(segment => segment === '.' || segment === '..')) {
@@ -72,8 +78,12 @@ export function validateConfig() {
   if (!['auto', 'generic', 'discord', 'ntfy', 'telegram'].includes(config.webhookFormat)) {
     throw new Error('NEXUS_WEBHOOK_FORMAT must be one of: auto, generic, discord, ntfy, telegram.');
   }
-  if (config.webhookFormat === 'telegram' && config.webhookUrl && !config.telegramChatId) {
-    throw new Error('NEXUS_TELEGRAM_CHAT_ID is required when NEXUS_WEBHOOK_FORMAT=telegram.');
+  let webhookIsTelegram = config.webhookFormat === 'telegram';
+  if (!webhookIsTelegram && config.webhookFormat === 'auto' && config.webhookUrl) {
+    try { webhookIsTelegram = new URL(config.webhookUrl).hostname.toLowerCase() === 'api.telegram.org'; } catch { /* validated above */ }
+  }
+  if (webhookIsTelegram && config.webhookUrl && !config.telegramChatId) {
+    throw new Error('NEXUS_TELEGRAM_CHAT_ID is required for Telegram webhook notifications.');
   }
   for (const [name, value] of [['ALERT_CPU_THRESHOLD', config.alertCpuThreshold], ['ALERT_MEMORY_THRESHOLD', config.alertMemoryThreshold], ['ALERT_STORAGE_THRESHOLD', config.alertStorageThreshold]]) {
     if (!Number.isFinite(value) || value < 1 || value > 100) throw new Error(`${name} must be between 1 and 100.`);
@@ -104,10 +114,13 @@ export function validateConfig() {
     if (!config.authPasswordHash) missing.push('APP_PASSWORD_HASH');
     if (!config.sessionSecret || config.sessionSecret.length < 32) missing.push('SESSION_SECRET (at least 32 characters)');
     if (missing.length) throw new Error(`Live mode is missing required configuration: ${missing.join(', ')}`);
-    const parsed = new URL(config.pveUrl);
+    const tokenPattern = /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+$/;
+    if (!tokenPattern.test(config.tokenId)) throw new Error('PVE_TOKEN_ID must look like user@realm!tokenname.');
+    let parsed;
+    try { parsed = new URL(config.pveUrl); } catch { throw new Error('PVE_URL must be a valid HTTPS origin.'); }
     if (parsed.protocol !== 'https:') throw new Error('PVE_URL must use HTTPS.');
-    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-      throw new Error('PVE_URL must contain only the HTTPS origin (no credentials, query, or fragment).');
+    if (parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/') {
+      throw new Error('PVE_URL must contain only the HTTPS origin (no path, credentials, query, or fragment).');
     }
     if (config.caFile && !fs.existsSync(config.caFile)) {
       throw new Error(`PVE_CA_FILE does not exist: ${config.caFile}`);

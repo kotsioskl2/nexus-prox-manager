@@ -21,6 +21,8 @@ const ALLOWED_ICONS = new Set([
 ]);
 const ALLOWED_CATEGORIES = new Set(['Apps', 'Media', 'Network', 'Storage', 'Tools']);
 const memoryBookmarks = [];
+let dirtyInMemory = false;
+let dirtyInMemoryDir = '';
 
 function ensureDir() {
   fs.mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
@@ -31,29 +33,38 @@ function safeId(id) {
 }
 
 function readBookmarks() {
+  const dir = dataDir();
+  if (dirtyInMemory && dirtyInMemoryDir === dir) return [...memoryBookmarks];
   try {
     const file = bookmarksFile();
-    if (!fs.existsSync(file)) return memoryBookmarks;
+    if (!fs.existsSync(file)) return [...memoryBookmarks];
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     return Array.isArray(parsed) ? parsed : [];
   } catch {
-    return memoryBookmarks;
+    return [...memoryBookmarks];
   }
 }
 
 function writeBookmarks(items) {
+  memoryBookmarks.splice(0, memoryBookmarks.length, ...items);
   try {
     ensureDir();
     const file = bookmarksFile();
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(items, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, file);
+    dirtyInMemory = false;
+    dirtyInMemoryDir = '';
   } catch {
-    memoryBookmarks.splice(0, memoryBookmarks.length, ...items);
+    dirtyInMemory = true;
+    dirtyInMemoryDir = dataDir();
   }
 }
 
 export function validateBookmarkInput(input = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('Bookmark details must be an object.');
+  }
   const name = String(input.name || '').trim();
   if (!name || name.length > 40) throw new Error('Name must be between 1 and 40 characters.');
 

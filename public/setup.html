@@ -1,4 +1,90 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#0a0f18"><title>NEXUS Setup Guide</title><link rel="stylesheet" href="/styles.css"><style>.guide{max-width:850px;margin:46px auto;padding:24px}.guide h1{font-size:32px}.guide h2{margin-top:28px;font-size:17px}.guide p,.guide li{color:var(--muted);font-size:12px;line-height:1.8}.guide code{background:#1b2a3b;padding:3px 6px;border-radius:5px;color:#b8d7e9}.guide pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#08121d;border:1px solid var(--line);border-radius:10px;padding:14px;color:#b9d7e8;font-size:11px;line-height:1.7}.back{display:inline-block;margin-bottom:20px;color:var(--cyan);font-size:11px}</style></head>
-<body><main class="guide"><a class="back" href="/">← Back to NEXUS</a><div class="eyebrow">DEPLOYMENT NOTES</div><h1>NEXUS Setup Guide<span class="heading-period">.</span></h1><p>NEXUS runs as a small Node service in your existing Docker LXC. The browser never receives your Proxmox API token.</p><h2>1. Keep the ports separate</h2><p>The included default is <code>8091</code> for NEXUS so it does not collide with the Game Manager's existing <code>8090</code> port.</p><h2>2. Install and connect to Proxmox</h2><pre>chmod +x install.sh
-./install.sh</pre><p>The installer asks for your Proxmox HTTPS URL, dedicated API token ID and secret, and NEXUS login password. It configures live mode, generates the required secrets, builds and starts NEXUS, then checks the Proxmox API connection. It does not launch demo mode.</p><h2>3. API permissions and certificate trust</h2><p>Create a dedicated Proxmox API token for NEXUS with only the permissions it needs. The installer stores its secret only in the backend <code>.env</code> file. For a self-signed Proxmox certificate, configure its CA certificate via <code>PVE_CA_FILE</code>; do not disable certificate validation. In live mode the NEXUS login screen is enabled.</p><h2>4. Link the existing Game Manager</h2><p>Set <code>GAME_MANAGER_URL</code> to the address your phone can reach, for example <code>http://YOUR-DOCKER-LXC-IP:8090</code>. This adds a launcher tile only; the Game Manager's scripts and data remain separate and untouched.</p><h2>5. Remote access</h2><p>Keep NEXUS and Proxmox private. Use your home LAN or a VPN such as Tailscale/WireGuard; do not expose ports 8091 or 8006 directly to the public internet.</p></main></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0f18">
+  <title>NEXUS v2.14.0 Setup Guide</title>
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    .guide{max-width:860px;margin:40px auto;padding:24px}
+    .guide h1{font-size:32px}
+    .guide h2{margin-top:30px;font-size:17px}
+    .guide p,.guide li{color:var(--muted);font-size:12.5px;line-height:1.8}
+    .guide ul{padding-left:20px;margin:10px 0}
+    .guide code{background:#1b2a3b;padding:2px 6px;border-radius:5px;color:#b8d7e9;font-size:11.5px}
+    .guide pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#08121d;border:1px solid var(--line);border-radius:10px;padding:14px;color:#b9d7e8;font-size:11.5px;line-height:1.7}
+    .back{display:inline-block;margin-bottom:20px;color:var(--cyan);font-size:11.5px}
+  </style>
+</head>
+<body>
+  <main class="guide">
+    <a class="back" href="/">← Back to NEXUS</a>
+    <div class="eyebrow">DEPLOYMENT GUIDE · v2.14.0</div>
+    <h1>NEXUS Setup Guide<span class="heading-period">.</span></h1>
+    <p>NEXUS runs as a non-root container in your Docker LXC with a read-only root filesystem, dropped Linux capabilities, and persistent state stored in the <code>nexus_data</code> volume (<code>/data</code>). Proxmox and PBS API tokens never leave the backend.</p>
+
+    <h2>1. Keep ports and services separate</h2>
+    <p>Default port is <code>8091</code> (configurable via <code>PORT</code> and <code>NEXUS_BIND_HOST</code>), keeping NEXUS separate from services such as Game Manager on <code>8090</code>. Optionally set <code>GAME_MANAGER_URL</code> to add a launcher shortcut without touching that service, and set <code>TZ</code> (default <code>UTC</code>, e.g. <code>Europe/Nicosia</code>) for scheduled backups and timestamps.</p>
+
+    <h2>2. Install or update</h2>
+    <p><strong>Option A — One-command pull from GitHub (no <code>git clone</code>):</strong> installs or updates <code>/opt/nexus</code>, preserves <code>.env</code>, CA certificates, <code>docker-compose.local.yml</code>, and Docker volumes, and waits up to 30s for <code>/api/health</code>.</p>
+    <pre>curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash
+
+# Pin a specific release tag:
+NEXUS_VERSION=v2.14.0 curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash</pre>
+    <p><strong>Option B — Deploy from your workstation:</strong> transfers files to <code>/opt/nexus</code> by default (pass an optional second path argument to override), excludes secrets/certs while keeping <code>.env.example</code>, and runs <code>./run.sh start</code> if live mode is already configured or <code>./install.sh</code> on first setup.</p>
+    <pre># Linux / macOS / WSL / Git Bash
+./deploy-to-lxc.sh USER@DOCKER-LXC-IP
+
+# Windows PowerShell
+.\deploy-to-lxc.ps1 USER@DOCKER-LXC-IP</pre>
+    <p><strong>Option C — Run locally on the Docker LXC:</strong></p>
+    <pre>chmod +x install.sh setup-live.sh run.sh quick-install.sh
+./install.sh</pre>
+    <p><code>./install.sh</code> runs <code>setup-live.sh</code>, generates an scrypt password hash and random <code>SESSION_SECRET</code>, preserves any existing <code>COOKIE_SECURE</code> setting on re-runs, writes <code>.env</code> (mode <code>0600</code>), builds/starts Compose, and verifies live Proxmox API connectivity.</p>
+
+    <h2>3. Proxmox API permissions and PVE 9 console requirements</h2>
+    <p>Create a dedicated Proxmox API user and token (do not use <code>root@pam</code>). Start read-only and add only what you need:</p>
+    <ul>
+      <li><code>VM.PowerMgmt</code> for start, graceful shutdown, and reboot.</li>
+      <li><code>VM.Console</code> scoped to specific guests (<code>/vms/&lt;VMID&gt;</code>) for xterm.js terminals and noVNC graphical QEMU consoles. API-token WebSocket verification requires <strong>Proxmox VE 9</strong> with at least <code>qemu-server 9.1.7</code> and <code>pve-container 6.1.3</code> (or newer).</li>
+      <li><code>VM.Clone</code>, <code>VM.Allocate</code>, <code>Datastore.AllocateSpace</code> (and <code>SDN.Use</code> if applicable) for full cloning and provisioning.</li>
+      <li>Backup/snapshot permissions for backups, snapshots, and new-ID restores (rollback stays off until <code>ALLOW_SNAPSHOT_ROLLBACK=true</code>; hard stop stays off until <code>ALLOW_FORCE_STOP=true</code>).</li>
+    </ul>
+
+    <h2>4. TLS trust and custom CA mounts (<code>docker-compose.ca.yml</code> / <code>docker-compose.local.yml</code>)</h2>
+    <p>TLS verification is always enforced. Ensure public CA certificate files are readable by container user <code>node</code> (UID 1000), typically <code>chmod 0644</code> (never expose private keys).</p>
+    <ul>
+      <li><strong>Proxmox VE:</strong> pass your CA path during <code>./install.sh</code>. It sets <code>PVE_CA_HOST_PATH</code> and <code>PVE_CA_FILE=/run/secrets/pve-ca.pem</code>, and <code>./run.sh</code> automatically loads <code>docker-compose.ca.yml</code>.</li>
+      <li><strong>Proxmox Backup Server &amp; local overrides:</strong> place your public CA cert at <code>/opt/nexus/pbs-ca.pem</code> (mode <code>0644</code>), add an untracked <code>docker-compose.local.yml</code> (preserved by <code>quick-install.sh</code> and auto-loaded by <code>./run.sh</code> / <code>./setup-live.sh</code>), set <code>PBS_CA_FILE=/run/secrets/pbs-ca.pem</code> in <code>.env</code>, and run <code>./run.sh start</code>:</li>
+    </ul>
+    <pre>services:
+  nexus:
+    volumes:
+      - type: bind
+        source: /opt/nexus/pbs-ca.pem
+        target: /run/secrets/pbs-ca.pem
+        read_only: true</pre>
+
+    <h2>5. Optional Docker &amp; Compose integration</h2>
+    <p>Docker socket access is disabled by default because it is effectively root-equivalent on the Docker LXC. After reviewing <code>docs-SECURITY.md</code>, enable or disable it with:</p>
+    <pre>./run.sh docker          # detects socket GID, creates COMPOSE_PROJECTS_ROOT (0755), enables override
+./run.sh disable-docker  # removes socket mount and clears Docker settings</pre>
+
+    <h2>6. Optional Proxmox Backup Server (PBS)</h2>
+    <p>Configure a separate least-privilege read/audit PBS token using <code>PBS_URL</code>, <code>PBS_TOKEN_ID</code>, <code>PBS_TOKEN_SECRET</code>, and optional <code>PBS_CA_FILE</code> in <code>.env</code>. PBS inventory and task logs are read-only; guarded restores run through matching PBS storage configured in Proxmox VE into a new guest ID only.</p>
+
+    <h2>7. Webhooks, bookmarks, state export and update checks</h2>
+    <ul>
+      <li><strong>Webhooks:</strong> set an HTTPS <code>NEXUS_WEBHOOK_URL</code> (no embedded credentials; redirects are rejected) and optional <code>NEXUS_WEBHOOK_FORMAT=auto|generic|discord|ntfy|telegram</code> (plus <code>NEXUS_TELEGRAM_CHAT_ID</code> for Telegram).</li>
+      <li><strong>Bookmarks:</strong> manage custom App Launcher shortcuts persisted in <code>/data/bookmarks.json</code> (HTTP/HTTPS only, no embedded credentials, up to 50 items).</li>
+      <li><strong>State export:</strong> <code>GET /api/export-state</code> downloads policies, maintenance windows, bookmarks, alerts, and audit history as JSON with zero secrets.</li>
+      <li><strong>Update check:</strong> <code>GET /api/update-check</code> performs a cached outbound check to GitHub and fails gracefully when offline.</li>
+    </ul>
+
+    <h2>8. Diagnostics, sessions and remote access</h2>
+    <p>Run <code>./run.sh doctor</code> to validate Docker, Compose config, <code>.env</code>, CA permissions, <code>DOCKER_GID</code>, container socket access, and <code>/api/health</code>. Active sessions persist in <code>/data/sessions.json</code> as SHA-256 hashes (mode <code>0600</code>). Keep ports <code>8091</code> and <code>8006</code> on a private LAN or VPN (Tailscale/WireGuard), terminate HTTPS via a reverse proxy for remote access, and set <code>COOKIE_SECURE=true</code> behind HTTPS.</p>
+  </main>
+</body>
+</html>

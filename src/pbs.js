@@ -230,7 +230,10 @@ export async function getPbsInventory() {
     return {
       store,
       status: status?._error ? {} : (status || {}),
-      snapshots: snapshots?._error ? [] : asArray(snapshots).slice(0, MAX_SNAPSHOTS_PER_STORE),
+      snapshots: snapshots?._error ? [] : asArray(snapshots)
+        .slice()
+        .sort((a, b) => (b?.['backup-time'] ?? b?.backup_time ?? 0) - (a?.['backup-time'] ?? a?.backup_time ?? 0))
+        .slice(0, MAX_SNAPSHOTS_PER_STORE),
       error: detailError,
     };
   });
@@ -281,9 +284,20 @@ export async function getPbsTaskDetail(upid) {
     read(`/nodes/localhost/tasks/${encoded}/status`),
     read(`/nodes/localhost/tasks/${encoded}/log?start=0&limit=200`),
   ]);
+  let finalLog = log;
+  const total = !log?._error ? finite(log?.total) : null;
+  if (total !== null && total > 200) {
+    const tailStart = Math.max(0, total - 200);
+    const tailLog = await read(`/nodes/localhost/tasks/${encoded}/log?start=${tailStart}&limit=200`);
+    if (!tailLog?._error) {
+      finalLog = Array.isArray(tailLog)
+        ? { data: tailLog, total, active: Boolean(log?.active) }
+        : { ...tailLog, total: finite(tailLog?.total) ?? total, active: tailLog?.active ?? log?.active };
+    }
+  }
   return normalizePbsTaskDetail(value,
     status?._error ? null : status,
-    log?._error ? null : log,
+    finalLog?._error ? null : finalLog,
     { status: status?._error, log: log?._error },
   );
 }

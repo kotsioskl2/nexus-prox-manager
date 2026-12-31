@@ -1300,7 +1300,7 @@ function renderDocker() {
   if (updateButton) { updateButton.disabled = !!state.dockerUpdatesLoading || (!status.available && !status.demo); updateButton.textContent = state.dockerUpdatesLoading ? 'Checking…' : 'Check registry ↗'; }
 
   if ((!status.available || state.dockerError) && !status.demo) {
-    $('#docker-container-grid').innerHTML = `<div class="panel docker-unavailable"><div class="eyebrow">OPTIONAL INTEGRATION</div><h3>Connect the Docker Engine</h3><p>${escapeHtml(state.dockerError || status.message || 'Docker socket is not configured.')}</p><p>On your Docker LXC, deploy NEXUS with the Docker override file and set <code>DOCKER_SOCKET_PATH=/var/run/docker.sock</code> in its environment. Review the socket security warning before enabling it.</p><code>docker compose -f docker-compose.yml -f docker-compose.docker.yml up -d --build</code></div>`;
+    $('#docker-container-grid').innerHTML = `<div class="panel docker-unavailable"><div class="eyebrow">OPTIONAL INTEGRATION</div><h3>Connect the Docker Engine</h3><p>${escapeHtml(state.dockerError || status.message || 'Docker socket is not configured.')}</p><p>On your Docker LXC, review the socket security warning and enable Docker integration with <code>./run.sh docker</code> (which configures <code>DOCKER_SOCKET_PATH=/var/run/docker.sock</code> and the detected socket group ID automatically).</p><code>./run.sh docker</code></div>`;
     return;
   }
   $('#docker-container-grid').innerHTML = containers.length ? containers.map(item => {

@@ -80,7 +80,7 @@ export function LoginView({
               </div>
             </div>
           </div>
-          <span className="font-mono text-[11px] px-2.5 py-1 rounded-full border border-[var(--border-strong)] text-[var(--text-muted)] bg-white/[0.03]">
+          <span className="font-mono text-[11px] px-2.5 py-1 rounded-full border border-[var(--border-strong)] text-[var(--text-muted)] bg-slate-500/[0.08]">
             v{version}
           </span>
         </div>
@@ -126,7 +126,7 @@ export function LoginView({
                 type="button"
                 onClick={() => setShowPwd((v) => !v)}
                 aria-label={showPwd ? 'Hide password' : 'Show password'}
-                className="absolute right-2 p-2 rounded-lg text-[var(--text-muted)] hover:text-cyan-300 hover:bg-white/5 cursor-pointer"
+                className="absolute right-2 p-2 rounded-lg text-[var(--text-muted)] hover:text-cyan-300 hover:bg-slate-500/10 cursor-pointer"
               >
                 {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>

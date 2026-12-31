@@ -37,20 +37,33 @@ export function DockerView({
   const [updates, setUpdates] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [updatesLoading, setUpdatesLoading] = useState(false);
+  const [containersError, setContainersError] = useState('');
+  const [containerBusy, setContainerBusy] = useState<string | null>(null);
+  const [composeBusy, setComposeBusy] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [inspectTarget, setInspectTarget] = useState<{ container: DockerContainer; mode: 'logs' | 'config' } | null>(null);
 
   async function loadAll() {
     setLoading(true);
+    setContainersError('');
     try {
-      const [st, cont] = await Promise.all([
+      const [st, contResult] = await Promise.all([
         api<DockerStatus>('/api/docker/status').catch((e) => ({ available: false, message: e.message })),
-        api<any>('/api/docker/containers').catch(() => ({ containers: [] })),
+        api<any>('/api/docker/containers')
+          .then((r) => ({ ok: true as const, data: r }))
+          .catch((e) => ({ ok: false as const, error: e.message })),
       ]);
       setStatus(st);
-      const list: DockerContainer[] = Array.isArray(cont?.containers) ? cont.containers : Array.isArray(cont) ? cont : [];
-      setContainers(list);
-      onContainersCount(st?.available ? list.length : null);
+      if (contResult.ok) {
+        const cont = contResult.data;
+        const list: DockerContainer[] = Array.isArray(cont?.containers) ? cont.containers : Array.isArray(cont) ? cont : [];
+        setContainers(list);
+        onContainersCount(st?.available ? list.length : null);
+      } else {
+        setContainers([]);
+        setContainersError(contResult.error || 'Failed to load Docker containers.');
+        onContainersCount(null);
+      }
 
       if (st?.available) {
         const [imgRes, projRes, histRes, maintRes] = await Promise.all([
@@ -74,6 +87,7 @@ export function DockerView({
   }, []);
 
   async function containerAction(c: DockerContainer, action: 'start' | 'stop' | 'restart') {
+    if (containerBusy) return;
     const label = action[0].toUpperCase() + action.slice(1);
     const ok = await confirm({
       title: `${label} container "${c.name}"?`,
@@ -82,16 +96,20 @@ export function DockerView({
       tone: action === 'start' ? 'primary' : action === 'restart' ? 'amber' : 'danger',
     });
     if (!ok) return;
+    setContainerBusy(c.id);
     try {
       await api(`/api/docker/containers/${encodeURIComponent(c.id)}/${action}`, { method: 'POST', body: '{}' });
       toast(`${label} sent for ${c.name}.`);
       loadAll();
     } catch (err: any) {
       toast(err.message, 'error');
+    } finally {
+      setContainerBusy(null);
     }
   }
 
   async function composeAction(project: ComposeProject, action: 'up' | 'down' | 'pull' | 'update') {
+    if (composeBusy) return;
     let confirmation = '';
     if (action === 'down') {
       const phrase = `DOWN ${project.name}`;
@@ -116,6 +134,7 @@ export function DockerView({
       });
       if (!ok) return;
     }
+    setComposeBusy(`${project.name}:${action}`);
     try {
       await api(`/api/docker/compose/projects/${encodeURIComponent(project.name)}/${action}`, {
         method: 'POST',
@@ -125,6 +144,8 @@ export function DockerView({
       loadAll();
     } catch (err: any) {
       toast(err.message, 'error');
+    } finally {
+      setComposeBusy(null);
     }
   }
 
@@ -179,7 +200,7 @@ export function DockerView({
             <strong className="text-amber-200 block">Docker socket is not connected</strong>
             <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
               {status.message || 'Docker integration is optional and disabled by default.'} To enable it on your Docker LXC, run{' '}
-              <code className="font-mono text-cyan-300 bg-white/5 px-1.5 py-0.5 rounded">./run.sh docker</code>.
+              <code className="font-mono text-cyan-300 bg-slate-500/15 px-1.5 py-0.5 rounded">./run.sh docker</code>.
             </p>
           </div>
         </div>
@@ -271,22 +292,28 @@ export function DockerView({
                     <div className="flex flex-wrap gap-2">
                       {up ? (
                         <>
-                          <Button size="sm" variant="secondary" onClick={() => containerAction(c, 'restart')}>
+                          <Button size="sm" variant="secondary" disabled={containerBusy === c.id} onClick={() => containerAction(c, 'restart')}>
                             <RotateCcw className="w-3.5 h-3.5" /> Restart
                           </Button>
-                          <Button size="sm" variant="secondary" onClick={() => containerAction(c, 'stop')}>
+                          <Button size="sm" variant="secondary" disabled={containerBusy === c.id} onClick={() => containerAction(c, 'stop')}>
                             <Square className="w-3.5 h-3.5" /> Stop
                           </Button>
                         </>
                       ) : (
-                        <Button size="sm" variant="primary" onClick={() => containerAction(c, 'start')}>
+                        <Button size="sm" variant="primary" disabled={containerBusy === c.id} onClick={() => containerAction(c, 'start')}>
                           <Play className="w-3.5 h-3.5" /> Start
                         </Button>
                       )}
                       <Button size="sm" variant="ghost" onClick={() => setInspectTarget({ container: c, mode: 'logs' })}>
                         <FileText className="w-3.5 h-3.5" /> Logs
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setInspectTarget({ container: c, mode: 'config' })}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Configure ${c.name}`}
+                        title="Limits & restart policy"
+                        onClick={() => setInspectTarget({ container: c, mode: 'config' })}
+                      >
                         <Settings2 className="w-3.5 h-3.5" />
                       </Button>
                     </div>
@@ -294,6 +321,13 @@ export function DockerView({
                 );
               })}
             </div>
+          ) : containersError ? (
+            <EmptyState
+              icon={<ShieldAlert className="w-7 h-7 text-rose-400" />}
+              title="Unable to load containers"
+              description={containersError}
+              action={<Button size="sm" variant="secondary" onClick={loadAll}>Retry</Button>}
+            />
           ) : (
             <EmptyState
               icon={<Box className="w-7 h-7" />}
@@ -317,13 +351,21 @@ export function DockerView({
                         <Layers className="w-4 h-4 text-cyan-400 shrink-0" />
                         <strong className="text-sm text-[var(--text)] truncate">{p.name}</strong>
                       </div>
-                      <Badge tone="cyan">{p.composeFile || 'compose.yaml'}</Badge>
+                      <Badge tone="cyan">{p.fileName || p.composeFile || 'compose.yaml'}</Badge>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      <Button size="sm" variant="primary" onClick={() => composeAction(p, 'update')}>Update stack</Button>
-                      <Button size="sm" variant="secondary" onClick={() => composeAction(p, 'pull')}>Pull</Button>
-                      <Button size="sm" variant="secondary" onClick={() => composeAction(p, 'up')}>Up</Button>
-                      <Button size="sm" variant="danger" onClick={() => composeAction(p, 'down')}>Down</Button>
+                      <Button size="sm" variant="primary" disabled={composeBusy !== null} onClick={() => composeAction(p, 'update')}>
+                        {composeBusy === `${p.name}:update` ? 'Updating…' : 'Update stack'}
+                      </Button>
+                      <Button size="sm" variant="secondary" disabled={composeBusy !== null} onClick={() => composeAction(p, 'pull')}>
+                        {composeBusy === `${p.name}:pull` ? 'Pulling…' : 'Pull'}
+                      </Button>
+                      <Button size="sm" variant="secondary" disabled={composeBusy !== null} onClick={() => composeAction(p, 'up')}>
+                        {composeBusy === `${p.name}:up` ? 'Starting…' : 'Up'}
+                      </Button>
+                      <Button size="sm" variant="danger" disabled={composeBusy !== null} onClick={() => composeAction(p, 'down')}>
+                        {composeBusy === `${p.name}:down` ? 'Stopping…' : 'Down'}
+                      </Button>
                     </div>
                   </div>
                 ))}
@@ -342,7 +384,7 @@ export function DockerView({
                     <div key={h.id || i} className="flex items-center justify-between text-xs p-2.5 rounded-lg bg-[var(--panel-2)] border border-[var(--border)]">
                       <div>
                         <span className="font-medium text-[var(--text)]">{h.project || h.name}</span>
-                        <span className="text-[var(--text-soft)] ml-2">{formatDateTime(h.finishedAt || h.startedAt)}</span>
+                        <span className="text-[var(--text-soft)] ml-2">{formatDateTime(h.completedAt || h.startedAt)}</span>
                       </div>
                       <Badge tone={h.outcome === 'success' ? 'green' : 'red'}>{h.outcome || 'done'}</Badge>
                     </div>
@@ -399,15 +441,24 @@ export function DockerView({
                     <div className="text-[11px] text-[var(--text-soft)]">Reclaimable</div>
                   </div>
                 </div>
-                {(maintenance.recommendations || []).map((r: any, i: number) => (
-                  <div key={r.code || i} className="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
-                    <Wrench className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="font-semibold text-[var(--text)]">{r.title || r.code}</div>
-                      <div className="text-[var(--text-muted)] mt-0.5">{r.detail || r.message}</div>
+                {(maintenance.recommendations || []).map((r: any, i: number) => {
+                  const titleMap: Record<string, string> = {
+                    'stopped-containers': 'Stopped containers',
+                    'unused-images': 'Unused images',
+                    'dangling-images': 'Dangling images',
+                    'unhealthy-containers': 'Unhealthy containers',
+                  };
+                  const label = r.title || titleMap[r.code] || String(r.code || 'Recommendation').replace(/-/g, ' ');
+                  return (
+                    <div key={r.code || i} className="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
+                      <Wrench className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-semibold text-[var(--text)]">{label}</div>
+                        <div className="text-[var(--text-muted)] mt-0.5">{r.message || r.detail}</div>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <EmptyState title="Maintenance report unavailable" />
@@ -427,19 +478,22 @@ export function DockerView({
             {updates?.items?.length ? (
               <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
                 {updates.items.map((item: any) => (
-                  <div key={item.reference} className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
-                    <span className="font-mono text-[var(--text)] truncate">{item.reference}</span>
-                    <Badge
-                      tone={
-                        item.status === 'up-to-date'
-                          ? 'green'
-                          : item.status === 'update-available'
-                          ? 'amber'
-                          : 'slate'
-                      }
-                    >
-                      {item.status}
-                    </Badge>
+                  <div key={item.reference} className="p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[var(--text)] truncate">{item.reference}</span>
+                      <Badge
+                        tone={
+                          item.status === 'up-to-date'
+                            ? 'green'
+                            : item.status === 'update-available' || item.status === 'review'
+                            ? 'amber'
+                            : 'slate'
+                        }
+                      >
+                        {item.status}
+                      </Badge>
+                    </div>
+                    {item.message && <div className="text-[var(--text-muted)]">{item.message}</div>}
                   </div>
                 ))}
               </div>
@@ -479,23 +533,41 @@ function DockerInspectorDrawer({
   const [policy, setPolicy] = useState('unless-stopped');
   const [retries, setRetries] = useState('0');
   const [confirmation, setConfirmation] = useState('');
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!target) return;
+    let cancelled = false;
     setMode(target.mode);
     setConfirmation('');
+    setLogs('');
+    setDetails(null);
+    setMemMb('0');
+    setCpu('0');
+    setPolicy('unless-stopped');
+    setRetries('0');
     api(`/api/docker/containers/${encodeURIComponent(target.container.id)}/logs`)
-      .then((res) => setLogs(res.logs || ''))
-      .catch((err) => setLogs(err.message));
+      .then((res) => {
+        if (!cancelled) setLogs(res.logs || '');
+      })
+      .catch((err) => {
+        if (!cancelled) setLogs(err.message);
+      });
     api(`/api/docker/containers/${encodeURIComponent(target.container.id)}/details`)
       .then((res) => {
+        if (cancelled) return;
         setDetails(res);
         setMemMb(String(res.config?.memoryLimitBytes ? Math.round(res.config.memoryLimitBytes / 1048576) : 0));
         setCpu(String(res.config?.cpuLimit || 0));
         setPolicy(res.config?.restartPolicy || 'unless-stopped');
-        setRetries(String(res.config?.maxRestartRetries || 0));
+        setRetries(String(res.config?.restartMaximumRetryCount ?? 0));
       })
-      .catch(() => setDetails(null));
+      .catch(() => {
+        if (!cancelled) setDetails(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [target]);
 
   if (!target) return null;
@@ -503,11 +575,13 @@ function DockerInspectorDrawer({
 
   async function saveConfig(e: React.FormEvent) {
     e.preventDefault();
-    if (!target) return;
+    if (!target || saving) return;
+    setSaving(true);
     try {
       await api(`/api/docker/containers/${encodeURIComponent(target.container.id)}/configuration`, {
         method: 'POST',
         body: JSON.stringify({
+          containerName: target.container.name,
           memoryLimitMb: Number(memMb),
           cpuLimit: Number(cpu),
           restartPolicy: policy,
@@ -521,6 +595,8 @@ function DockerInspectorDrawer({
       onClose();
     } catch (err: any) {
       toast(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -542,7 +618,7 @@ function DockerInspectorDrawer({
           ]}
         />
         {mode === 'logs' ? (
-          <pre className="p-4 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 max-h-[65vh] overflow-auto whitespace-pre-wrap break-words">
+          <pre className="dark-surface p-4 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 max-h-[65vh] overflow-auto whitespace-pre-wrap break-words">
             {logs || 'No log output returned.'}
           </pre>
         ) : (
@@ -566,7 +642,7 @@ function DockerInspectorDrawer({
                 <input className="nexus-input" type="number" min={0} value={memMb} onChange={(e) => setMemMb(e.target.value)} />
               </Field>
               <Field label="CPU limit (cores)" hint="0 = unlimited">
-                <input className="nexus-input" type="number" step="0.25" min={0} value={cpu} onChange={(e) => setCpu(e.target.value)} />
+                <input className="nexus-input" type="number" step="0.1" min={0} max={128} value={cpu} onChange={(e) => setCpu(e.target.value)} />
               </Field>
             </div>
             <Field label="Restart policy">
@@ -585,8 +661,8 @@ function DockerInspectorDrawer({
             <Field label={`Type "${expected}" to confirm`}>
               <input className="nexus-input font-mono" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} placeholder={expected} required />
             </Field>
-            <Button type="submit" variant="primary" disabled={confirmation !== expected} className="w-full">
-              Apply resource update
+            <Button type="submit" variant="primary" disabled={confirmation !== expected || saving} className="w-full">
+              {saving ? 'Applying…' : 'Apply resource update'}
             </Button>
           </form>
         )}

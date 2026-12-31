@@ -1,14 +1,32 @@
 # Changelog
 
-## 2.14.0 — Live installer, login overlay fix, and repository cleanup
+## 2.14.0 — React UI, persistent sessions, quick-install, and hardening — 2026-12-31
 
-- Added `install.sh` and updated `setup-live.sh` to perform one-command live setup (`APP_MODE=live`), generate the scrypt password hash and `SESSION_SECRET`, build and start Docker Compose, and verify live Proxmox API connectivity via `testConnection()`.
-- Added optional read-only Proxmox CA certificate support (`docker-compose.ca.yml`, `PVE_CA_HOST_PATH`, and prompt in `setup-live.sh`) for self-signed or private Proxmox certificates.
-- Updated `setup-live.sh` and `run.sh` to use a safe `ENVIRON`-based `.env` writer, validate non-empty `PVE_TOKEN_SECRET`, strip trailing slashes from `PVE_URL`, initialize `API_OK=false`, and preserve active Compose overrides (`docker-compose.ca.yml`, `docker-compose.docker.yml`).
-- Updated `deploy-to-lxc.ps1` to match `deploy-to-lxc.sh` by transferring the project (preserving `.env.example`) and running interactive `./install.sh` instead of starting demo mode.
-- Integrated the standalone `login-overlay-fix.css` patch into `public/styles.css` so the live-mode login screen renders as a full-screen overlay and respects `[hidden]`.
-- Aligned UI, documentation, and package versions to `2.14.0`, removed duplicate sections from `README.md` and `CHANGELOG.md`, and imported the application at the repository root.
-- Updated `publish-github.sh` / `publish-github.ps1` defaults to `kotsioskl2/nexus-prox-manager`, added `.gitattributes` for LF shell scripts, expanded `.gitignore`, added `install.sh` and `scripts/release-check.sh` to CI shell syntax checks, and fixed the release tarball root directory name.
+### UI & offline assets
+- Added the React, Vite, and Tailwind CSS dashboard under `web/` with dark/light theme support, Command Palette (`Ctrl+K` / `Cmd+K`), and responsive mobile navigation while retaining `public/` as the legacy fallback UI.
+- Self-hosted `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@xterm/xterm`, `@xterm/addon-fit`, and `@novnc/novnc` `1.7.0` inside the React build so the primary UI requires zero external CDN requests.
+- Added inline live `TaskMonitor` polling Proxmox UPID status and logs across Compute (clone, create, snapshot), Backups (snapshot, backup, restore), and PBS (restore).
+- Integrated the standalone `login-overlay-fix.css` patch into `public/styles.css` so the legacy live-mode login screen renders as a full-screen overlay and respects `[hidden]`.
+- Aligned cache-busting query strings (`?v=2.14.0`), UI, documentation, and package versions to `2.14.0`, and modernized `public/setup.html`.
+
+### Features & persistence
+- Added persistent SHA-256-hashed sessions (`/data/sessions.json`, mode `0600`) so active logins survive container restarts without storing raw session IDs on disk.
+- Added custom App Launcher bookmarks persisted in `/data/bookmarks.json` (mode `0600`, HTTP/HTTPS validated, no embedded credentials, up to 50 entries).
+- Added multi-format HTTPS webhook support (`NEXUS_WEBHOOK_FORMAT=auto|generic|discord|ntfy|telegram` and `NEXUS_TELEGRAM_CHAT_ID`).
+- Added secret-free state export (`GET /api/export-state`) downloading policies, maintenance windows, bookmarks, alerts, and audit events as JSON.
+- Added cached GitHub update checking (`GET /api/update-check`) with graceful offline fallback.
+
+### Installer, Docker & CI/release hardening
+- Added `install.sh` and updated `setup-live.sh` for one-command live setup (`APP_MODE=live`), scrypt password hash and `SESSION_SECRET` generation, optional read-only Proxmox CA mounting (`docker-compose.ca.yml`), `COOKIE_SECURE` preservation on re-runs, CA readability warnings, and live `testConnection()` verification.
+- Added `quick-install.sh` for pull-and-install/update without `git clone`, with `NEXUS_VERSION` tag pinning, `curl --config -` token handling (avoiding `/proc/*/cmdline` exposure), `umask 022`, safe `.env`/CA/`docker-compose.local.yml` preservation, clean code-directory replacement, modified Compose backups, robust `.env` parsing, and a 30-second healthcheck retry loop.
+- Updated `run.sh` to support `docker-compose.local.yml`, robust `.env` parsing, `0755` `COMPOSE_PROJECTS_ROOT` creation with `.` / `..` segment rejection and UID 1000 readability checks, CA readability checks, `DOCKER_GID` drift detection, complete `disable-docker` cleanup, resilient `doctor` diagnostics (dynamic `PORT`, socket access inside container), `mktemp` trap cleanup, and non-git `update` guidance.
+- Hardened `Dockerfile` (`package-lock.json` copy, `CMD ["node", "src/server.js"]`, default `ENV TZ=UTC`), `.dockerignore` (recursive secret/cert/artifact exclusions), `docker-compose.yml` (`NEXUS_BIND_HOST`, dynamic `PORT` healthcheck with `AbortSignal.timeout(4000)` and `start_period: 15s`, `TZ`, `json-file` log rotation), `.env.example` (empty `COMPOSE_PROJECTS_ROOT`, documented `TZ=UTC`), and `.gitignore`.
+- Standardized `deploy-to-lxc.sh` and `deploy-to-lxc.ps1` default target to `/opt/nexus`, excluded secrets/certs/`web/node_modules`/`web/dist` while preserving `.env.example`, made `quick-install.sh` executable, skipped re-prompting when remote `APP_MODE=live`, and added temp archive cleanup on errors.
+- Upgraded CI and release workflows to Node 24-native action majors (`actions/checkout@v6`, `actions/setup-node@v6`, `softprops/action-gh-release@v3`), added permissions/concurrency/Compose validation in `ci.yml`, added tag-vs-package version checks, JS syntax checks, React UI build, consistent `nexus-server-manager/` archive root layout, and `SHA256SUMS` generation in `release.yml`.
+- Expanded `scripts/release-check.sh` with `web/` audit, CycloneDX SBOM, typecheck/build, and shell syntax checks across all `.sh` scripts.
+- Isolated `tests/audit.test.js` and `tests/api-smoke.test.js` temporary data directories with cleanup and child-process exit awaiting.
+- Updated `docs-SECURITY.md`, `docs-ROADMAP.md`, and `README.md` to accurately document Compose update/locking, VNC ticket handling, CSRF/throttling, hashed sessions, bookmark validation, webhook `redirect: 'error'` and formats, CA mounts, `ALLOW_FORCE_STOP`, outbound `/api/update-check`, `/api/export-state`, legacy CSP allowance, and offline caveats.
+- Updated `publish-github.sh` / `publish-github.ps1` defaults to `kotsioskl2/nexus-prox-manager` and added `.gitattributes` for LF shell scripts.
 
 ## 2.13.0 — Live-mode security hardening
 

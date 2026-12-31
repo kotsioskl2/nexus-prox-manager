@@ -58,13 +58,13 @@ function persistSessions() {
     const obj = Object.fromEntries(sessions.entries());
     fs.writeFileSync(tmp, JSON.stringify(obj), { mode: 0o600 });
     fs.renameSync(tmp, file);
-  } catch {
-    // Fall back to in-memory sessions if filesystem is read-only.
+  } catch (err) {
+    console.warn(`NEXUS sessions: could not persist sessions (${err.code || err.message}); using in-memory fallback.`);
   }
 }
 
 function parseCookies(header = '') {
-  const out = {};
+  const out = Object.create(null);
   for (const item of header.split(';')) {
     const index = item.indexOf('=');
     if (index < 0) continue;
@@ -86,10 +86,14 @@ function safeEqual(a, b) {
 }
 
 export function verifyPassword(password) {
-  const [saltHex, hashHex] = config.authPasswordHash.split(':');
-  if (!saltHex || !hashHex) return false;
+  if (typeof password !== 'string') return false;
+  const parts = String(config.authPasswordHash || '').split(':');
+  if (parts.length !== 2) return false;
+  const [saltHex, hashHex] = parts;
+  if (!/^[a-f0-9]{16,}$/i.test(saltHex) || !/^[a-f0-9]{64,}$/i.test(hashHex) || saltHex.length % 2 || hashHex.length % 2) return false;
   try {
     const expected = Buffer.from(hashHex, 'hex');
+    if (expected.length < 32) return false;
     const actual = scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length);
     return safeEqual(actual, expected);
   } catch {
@@ -132,6 +136,7 @@ export function isAuthenticated(req) {
   const nextExpiry = Date.now() + SESSION_TTL_MS;
   // Refresh expiry in memory and on disk only when >5 min elapsed to avoid excessive writes.
   if (nextExpiry - expiresAt > 5 * 60 * 1000) {
+    sessions.delete(idHash);
     sessions.set(idHash, nextExpiry);
     persistSessions();
   }
@@ -143,7 +148,10 @@ export function destroySession(req) {
   const raw = parseCookies(req.headers.cookie || '').nexus_session || '';
   const dot = raw.lastIndexOf('.');
   if (dot > 0) {
-    sessions.delete(hashSessionId(raw.slice(0, dot)));
+    const id = raw.slice(0, dot);
+    const supplied = raw.slice(dot + 1);
+    if (!safeEqual(signature(id), supplied)) return;
+    sessions.delete(hashSessionId(id));
     persistSessions();
   }
 }

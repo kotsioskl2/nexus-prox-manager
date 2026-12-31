@@ -47,19 +47,20 @@ html.light {
   --chart-tick: #475569;
 }
 
-html.light .text-cyan-300,
-html.light .text-cyan-200 {
+html.light .text-cyan-300:not(.dark-surface):not(.dark-surface *),
+html.light .text-cyan-200:not(.dark-surface):not(.dark-surface *) {
   color: #0e7490 !important;
 }
-html.light .text-emerald-300 {
+html.light .text-emerald-300:not(.dark-surface):not(.dark-surface *),
+html.light .text-emerald-200:not(.dark-surface):not(.dark-surface *) {
   color: #047857 !important;
 }
-html.light .text-amber-300,
-html.light .text-amber-200 {
+html.light .text-amber-300:not(.dark-surface):not(.dark-surface *),
+html.light .text-amber-200:not(.dark-surface):not(.dark-surface *) {
   color: #b45309 !important;
 }
-html.light .text-rose-300,
-html.light .text-rose-200 {
+html.light .text-rose-300:not(.dark-surface):not(.dark-surface *),
+html.light .text-rose-200:not(.dark-surface):not(.dark-surface *) {
   color: #be123c !important;
 }
 
@@ -71,7 +72,7 @@ body {
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 body {
@@ -79,6 +80,12 @@ body {
     radial-gradient(900px 460px at 70% -15%, rgba(34, 211, 238, 0.08), transparent 60%),
     radial-gradient(640px 380px at 5% 0%, rgba(16, 185, 129, 0.045), transparent 55%);
   background-attachment: fixed;
+}
+
+@media (max-width: 768px) {
+  body {
+    background-attachment: scroll;
+  }
 }
 
 html.light body {

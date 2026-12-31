@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -21,7 +23,8 @@ test('first-run environment template exists and starts safely in demo mode', () 
 });
 
 test('demo API exposes overview, node inventory and safe simulated operations', async () => {
-  const child = spawn(process.execPath, ['src/server.js'], { env: { ...process.env, APP_MODE: 'demo', PORT: String(port), HOST: '127.0.0.1', ALERT_CPU_THRESHOLD: '1', ALERT_STORAGE_THRESHOLD: '1', NEXUS_DATA_DIR: `/tmp/nexus-api-smoke-${process.pid}` }, stdio: 'ignore' });
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-api-smoke-'));
+  const child = spawn(process.execPath, ['src/server.js'], { env: { ...process.env, APP_MODE: 'demo', PORT: String(port), HOST: '127.0.0.1', ALERT_CPU_THRESHOLD: '1', ALERT_STORAGE_THRESHOLD: '1', NEXUS_DATA_DIR: dataDir }, stdio: 'ignore' });
   const base = `http://127.0.0.1:${port}`;
   try {
     let ready = false;
@@ -316,7 +319,14 @@ test('demo API exposes overview, node inventory and safe simulated operations', 
     assert.ok(audit.events.some(event => event.action === 'docker.compose.down'));
     assert.ok(audit.events.some(event => event.action === 'docker.compose.update'));
   } finally {
-    child.kill('SIGTERM');
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => { child.kill('SIGKILL'); }, 3000);
+        child.once('exit', () => { clearTimeout(timer); resolve(); });
+        child.kill('SIGTERM');
+      });
+    }
+    fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
 

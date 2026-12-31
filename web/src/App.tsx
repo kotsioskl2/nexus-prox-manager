@@ -42,6 +42,45 @@ function initialView(): ViewId {
   return VALID_VIEWS.includes(hash) ? hash : 'overview';
 }
 
+class ErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected UI error.' };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('NEXUS UI error:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center p-6 bg-[var(--bg)] text-[var(--text)]">
+          <div className="nexus-card p-6 max-w-md w-full space-y-3 border-[var(--border-strong)]">
+            <h1 className="text-lg font-semibold">Something went wrong</h1>
+            <p className="text-xs text-[var(--text-muted)] break-words">{this.state.message}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-lg bg-cyan-400 text-slate-950 font-semibold text-sm cursor-pointer"
+            >
+              Reload NEXUS
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const [authNeeded, setAuthNeeded] = useState(false);
   const [booted, setBooted] = useState(false);
@@ -82,10 +121,18 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmOptions, setConfirmOptions] = useState<ConfirmOptions | null>(null);
   const confirmResolver = useRef<((val: string | boolean | null) => void) | null>(null);
+  const refreshInFlightRef = useRef(false);
+  const dockerConfiguredRef = useRef(false);
+
+  useEffect(() => {
+    dockerConfiguredRef.current = Boolean(status?.dockerConfigured);
+  }, [status?.dockerConfigured]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('light', theme === 'light');
     document.documentElement.classList.toggle('dark', theme !== 'light');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', theme === 'light' ? '#f1f5f9' : '#090b10');
     try {
       localStorage.setItem('nexus_theme', theme);
     } catch {
@@ -102,6 +149,7 @@ export default function App() {
   }, []);
 
   const confirm = useCallback((options: ConfirmOptions): Promise<string | boolean | null> => {
+    confirmResolver.current?.(null);
     return new Promise((resolve) => {
       confirmResolver.current = resolve;
       setConfirmOptions(options);
@@ -110,17 +158,36 @@ export default function App() {
 
   const handleConfirmClose = useCallback((result: string | boolean | null) => {
     setConfirmOptions(null);
-    confirmResolver.current?.(result);
+    const resolver = confirmResolver.current;
     confirmResolver.current = null;
+    resolver?.(result);
+  }, []);
+
+  const clearUserState = useCallback(() => {
+    confirmResolver.current?.(null);
+    confirmResolver.current = null;
+    setConfirmOptions(null);
+    setStatus(null);
+    setOverview(null);
+    setAutomation(null);
+    setBookmarks([]);
+    setDockerContainers([]);
+    setDockerCount(null);
+    setSelectedGuest(null);
+    setLastUpdated(null);
+    setToasts([]);
+    setPaletteOpen(false);
+    dockerConfiguredRef.current = false;
   }, []);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      clearUserState();
       setAuthNeeded(true);
       setBooted(true);
     });
     return () => setUnauthorizedHandler(null);
-  }, []);
+  }, [clearUserState]);
 
   const loadAutomation = useCallback(async () => {
     try {
@@ -150,18 +217,35 @@ export default function App() {
     toast(ms === 0 ? 'Auto-refresh paused.' : `Auto-refresh set to ${ms / 1000}s.`, 'info');
   }, [toast]);
 
+  const loadDockerSummary = useCallback(async () => {
+    try {
+      const r = await api<any>('/api/docker/containers');
+      const list = Array.isArray(r?.containers) ? r.containers : [];
+      setDockerContainers(list);
+      setDockerCount(list.length);
+    } catch {
+      // optional summary refresh
+    }
+  }, []);
+
   const refreshData = useCallback(async (quiet = false) => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     setRefreshing(true);
     try {
       const data = await api<OverviewResponse>('/api/overview');
       setOverview(data);
       setLastUpdated(Date.now());
+      if (dockerConfiguredRef.current) {
+        loadDockerSummary();
+      }
     } catch (err: any) {
       if (!quiet) toast(err.message, 'error');
     } finally {
+      refreshInFlightRef.current = false;
       setRefreshing(false);
     }
-  }, [toast]);
+  }, [toast, loadDockerSummary]);
 
   const boot = useCallback(async () => {
     try {
@@ -169,25 +253,20 @@ export default function App() {
       if (health?.version) setVersion(health.version);
       const st = await api<StatusResponse>('/api/status');
       setStatus(st);
+      dockerConfiguredRef.current = Boolean(st.dockerConfigured);
       setAuthNeeded(false);
       await refreshData(true);
       loadAutomation();
       loadBookmarks();
       if (st.dockerConfigured) {
-        api<any>('/api/docker/containers')
-          .then((r) => {
-            const list = Array.isArray(r?.containers) ? r.containers : [];
-            setDockerContainers(list);
-            setDockerCount(list.length);
-          })
-          .catch(() => {});
+        loadDockerSummary();
       }
     } catch {
       // 401 handler sets authNeeded=true
     } finally {
       setBooted(true);
     }
-  }, [refreshData, loadAutomation, loadBookmarks]);
+  }, [refreshData, loadAutomation, loadBookmarks, loadDockerSummary]);
 
   useEffect(() => {
     boot();
@@ -200,6 +279,12 @@ export default function App() {
     }, refreshIntervalMs);
     return () => window.clearInterval(timer);
   }, [authNeeded, status, refreshData, refreshIntervalMs]);
+
+  useEffect(() => {
+    const onHash = () => setView(initialView());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -238,8 +323,7 @@ export default function App() {
   async function logout() {
     try {
       await api('/api/auth/logout', { method: 'POST', body: '{}' });
-      setStatus(null);
-      setOverview(null);
+      clearUserState();
       setAuthNeeded(true);
     } catch (err: any) {
       toast(err.message, 'error');
@@ -276,7 +360,7 @@ export default function App() {
   const guestCount = (overview?.resources || []).filter((r) => r.type === 'qemu' || r.type === 'lxc').length;
 
   return (
-    <>
+    <ErrorBoundary>
       <AppShell
         view={view}
         onNavigate={navigate}
@@ -284,6 +368,7 @@ export default function App() {
         version={version}
         nodeName={primaryNode?.node || status?.host || 'Proxmox'}
         nodeOnline={Boolean(status?.demo || nodeOnline)}
+        connecting={!overview && !status?.demo}
         guestCount={guestCount}
         dockerCount={dockerCount}
         refreshing={refreshing}
@@ -373,11 +458,14 @@ export default function App() {
         onNavigate={navigate}
         onOpenGuest={openGuest}
         onOpenOps={openOps}
-        onRefresh={() => refreshData(false)}
+        onRefresh={() => {
+          refreshData(false);
+          loadAutomation();
+        }}
       />
 
       <ConfirmDialog options={confirmOptions} onClose={handleConfirmClose} />
       <ToastStack toasts={toasts} onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))} />
-    </>
+    </ErrorBoundary>
   );
 }

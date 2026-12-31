@@ -15,14 +15,25 @@ export function websocketAccept(key) {
 }
 
 
+const waitingForDrain = new WeakMap();
+
 /** Pause the producing socket when its peer cannot accept more data. */
 export function writeWithBackpressure(destination, source, data) {
   const accepted = destination.write(data);
   if (!accepted && source && !source.destroyed && typeof source.pause === 'function') {
-    source.pause();
-    destination.once('drain', () => {
-      if (!source.destroyed && typeof source.resume === 'function') source.resume();
-    });
+    let sources = waitingForDrain.get(destination);
+    if (!sources) {
+      sources = new WeakSet();
+      waitingForDrain.set(destination, sources);
+    }
+    if (!sources.has(source)) {
+      sources.add(source);
+      source.pause();
+      destination.once('drain', () => {
+        sources.delete(source);
+        if (!source.destroyed && typeof source.resume === 'function') source.resume();
+      });
+    }
   }
   return accepted;
 }
@@ -68,6 +79,7 @@ export function buildUpstreamConsoleRequest({ pveUrl, node, type, vmid, port, ti
   const path = `/api2/json/nodes/${encodeURIComponent(node)}/${type}/${id}/vncwebsocket?port=${proxyPort}&vncticket=${encodeURIComponent(ticket)}`;
   const portNumber = Number(base.port || 443);
   const hostHeader = base.port ? `${base.hostname}:${portNumber}` : base.hostname;
+  const host = base.hostname.replace(/^\[|\]$/g, '');
   const request = [
     `GET ${path} HTTP/1.1`,
     `Host: ${hostHeader}`,
@@ -80,11 +92,14 @@ export function buildUpstreamConsoleRequest({ pveUrl, node, type, vmid, port, ti
     `Authorization: PVEAPIToken=${tokenId}=${tokenSecret}`,
     '\r\n',
   ].join('\r\n');
-  return { host: base.hostname, port: portNumber, path, key, request };
+  return { host, port: portNumber, path, key, request };
 }
 
 function writeUpgradeFailure(socket, status, message) {
   if (socket.destroyed) return;
+  if (typeof socket.listenerCount === 'function' && socket.listenerCount('error') === 0 && typeof socket.once === 'function') {
+    socket.once('error', () => {});
+  }
   const body = Buffer.from(`${message}\n`);
   socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${body.length}\r\nCache-Control: no-store\r\n\r\n${body}`);
 }
@@ -184,8 +199,21 @@ export function proxyGuestTerminal({ req, socket, head, session, config, onClose
   let notified = false;
   let headersBuffer = Buffer.alloc(0);
   let filterAuthEcho = true;
+  let authFramesChecked = 0;
+  let maxAuthFrames = 2;
+  let heldChunks = [];
+  let heldPayload = Buffer.alloc(0);
   let upstreamBuffered = Buffer.alloc(0);
+  const ticketBytes = Buffer.from(session.ticket);
   const authLine = Buffer.from(`${session.user}:${session.ticket}\n`);
+  const endsWithTicketPrefix = payload => {
+    const limit = Math.min(payload.length, ticketBytes.length - 1);
+    for (let len = limit; len >= 1; len--) {
+      if (payload.subarray(payload.length - len).equals(ticketBytes.subarray(0, len))) return true;
+    }
+    return false;
+  };
+  const isOkFrame = payload => payload.length <= 4 && /^OK\r?\n?$/.test(payload.toString('latin1'));
   const notify = error => {
     if (notified) return;
     notified = true;
@@ -238,19 +266,47 @@ export function proxyGuestTerminal({ req, socket, head, session, config, onClose
   const onUpstreamData = chunk => {
     if (filterAuthEcho) {
       upstreamBuffered = Buffer.concat([upstreamBuffered, chunk]);
-      let first;
-      try { first = extractFirstFrame(upstreamBuffered); }
-      catch (error) { abortRelay(error); return; }
-      if (!first) {
-        if (upstreamBuffered.length > MAX_FIRST_FRAME_BYTES + 14) abortRelay(new Error('Proxmox terminal authentication response exceeded the safety limit.'));
-        return;
+      while (filterAuthEcho) {
+        let frame;
+        try { frame = extractFirstFrame(upstreamBuffered); }
+        catch (error) { abortRelay(error); return; }
+        if (!frame) {
+          if (upstreamBuffered.length > MAX_FIRST_FRAME_BYTES + 14) abortRelay(new Error('Proxmox terminal authentication response exceeded the safety limit.'));
+          return;
+        }
+        const rawFrame = upstreamBuffered.subarray(0, frame.consumed);
+        upstreamBuffered = upstreamBuffered.subarray(frame.consumed);
+        authFramesChecked += 1;
+
+        const combinedPayload = heldPayload.length ? Buffer.concat([heldPayload, frame.payload]) : frame.payload;
+        // Proxmox may echo its one-time authentication line (single frame, split after "OK", or split across 2 frames).
+        if (combinedPayload.includes(ticketBytes)) {
+          heldChunks = [];
+          heldPayload = Buffer.alloc(0);
+          if (authFramesChecked >= maxAuthFrames) filterAuthEcho = false;
+          continue;
+        }
+        if (authFramesChecked === 1 && !heldChunks.length && isOkFrame(frame.payload)) {
+          if (!socket.destroyed) writeWithBackpressure(socket, upstream, rawFrame);
+          maxAuthFrames = 3;
+          continue;
+        }
+        if (authFramesChecked < maxAuthFrames && endsWithTicketPrefix(combinedPayload)) {
+          heldChunks.push(Buffer.from(rawFrame));
+          heldPayload = combinedPayload;
+          continue;
+        }
+        if (!socket.destroyed) {
+          for (const held of heldChunks) writeWithBackpressure(socket, upstream, held);
+          writeWithBackpressure(socket, upstream, rawFrame);
+        }
+        heldChunks = [];
+        heldPayload = Buffer.alloc(0);
+        filterAuthEcho = false;
       }
-      filterAuthEcho = false;
-      const remainder = upstreamBuffered.subarray(first.consumed);
-      // Proxmox may echo its one-time authentication line. Never relay that frame.
-      if (!socket.destroyed && !first.payload.includes(Buffer.from(session.ticket))) writeWithBackpressure(socket, upstream, upstreamBuffered.subarray(0, first.consumed));
-      if (remainder.length && !socket.destroyed) writeWithBackpressure(socket, upstream, remainder);
+      const remainder = upstreamBuffered;
       upstreamBuffered = Buffer.alloc(0);
+      if (remainder.length && !socket.destroyed) writeWithBackpressure(socket, upstream, remainder);
       upstream.removeListener('data', onUpstreamData);
       upstream.on('data', data => { if (!socket.destroyed) writeWithBackpressure(socket, upstream, data); });
       return;

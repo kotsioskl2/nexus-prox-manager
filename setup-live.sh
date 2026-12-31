@@ -3,10 +3,63 @@ set -Eeuo pipefail
 umask 077
 cd "$(dirname -- "$0")"
 
+TMP_FILES=()
+cleanup_tmp() {
+  if [[ ${#TMP_FILES[@]} -gt 0 ]]; then
+    rm -f "${TMP_FILES[@]}"
+  fi
+}
+trap cleanup_tmp EXIT
+
 for cmd in docker openssl python3; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "Missing required command: $cmd"; exit 1; }
 done
 docker compose version >/dev/null 2>&1 || { echo "Docker Compose v2 plugin is required."; exit 1; }
+
+get_env() {
+  local key="$1" val=""
+  [[ -f .env ]] || return 0
+  val="$(KEY="$key" awk '
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      trimmed = line
+      sub(/^[ \t]+/, "", trimmed)
+      prefix = ENVIRON["KEY"] "="
+      if (index(trimmed, prefix) == 1) {
+        v = substr(trimmed, length(prefix) + 1)
+        found = 1
+      }
+    }
+    END { if (found) print v }
+  ' .env)"
+  val="${val#"${val%%[![:space:]]*}"}"
+  val="${val%"${val##*[![:space:]]}"}"
+  if [[ ${#val} -ge 2 ]]; then
+    if [[ "${val:0:1}" == '"' && "${val: -1}" == '"' ]]; then
+      val="${val:1:${#val}-2}"
+    elif [[ "${val:0:1}" == "'" && "${val: -1}" == "'" ]]; then
+      val="${val:1:${#val}-2}"
+    fi
+  fi
+  printf '%s' "$val"
+}
+
+warn_if_unreadable_by_node() {
+  local target="$1" label="$2" hint="${3:-chmod 0644}"
+  [[ -e "$target" ]] || return 0
+  local uid gid mode mode_dec need=8#400
+  uid="$(stat -c '%u' "$target" 2>/dev/null || echo '')"
+  gid="$(stat -c '%g' "$target" 2>/dev/null || echo '')"
+  mode="$(stat -c '%a' "$target" 2>/dev/null || echo '')"
+  [[ -n "$uid" && -n "$gid" && -n "$mode" ]] || return 0
+  mode_dec=$((8#$mode))
+  local need_g=$((need >> 3))
+  local need_o=$((need >> 6))
+  if ! { (( uid == 1000 && (mode_dec & need) == need )) || (( gid == 1000 && (mode_dec & need_g) == need_g )) || (( (mode_dec & need_o) == need_o )); }; then
+    echo "WARN: $label may not be readable by container user node (UID 1000): $target (mode $mode, uid=$uid, gid=$gid). For a public CA certificate, run: $hint \"$target\""
+  fi
+}
 
 echo "NEXUS live-mode configuration"
 echo "This requires an already-created, dedicated Proxmox API token."
@@ -25,6 +78,7 @@ if [[ -n "$PVE_CA_HOST_PATH" ]]; then
   if [[ "$PVE_CA_HOST_PATH" == "~/"* ]]; then PVE_CA_HOST_PATH="${HOME}/${PVE_CA_HOST_PATH#~/}"; fi
   [[ -f "$PVE_CA_HOST_PATH" ]] || { echo "CA certificate file not found: $PVE_CA_HOST_PATH"; exit 1; }
   PVE_CA_HOST_PATH="$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$PVE_CA_HOST_PATH")"
+  warn_if_unreadable_by_node "$PVE_CA_HOST_PATH" "Proxmox CA certificate" "chmod 0644"
 fi
 read -r -s -p "Choose NEXUS web password (12+ characters): " APP_PASSWORD
 echo
@@ -51,10 +105,23 @@ if [[ ! -f .env ]]; then cp .env.example .env; fi
 chmod 600 .env
 set_env() {
   local key="$1" value="$2" tmp
-  [[ "$value" != *$'\n'* ]] || { echo "Newlines are not allowed in .env values."; exit 1; }
+  [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || { echo "Newlines are not allowed in .env values."; exit 1; }
   tmp="$(mktemp)"
-  if grep -q "^${key}=" .env; then
-    KEY="$key" VALUE="$value" awk 'index($0, ENVIRON["KEY"] "=") == 1 { print ENVIRON["KEY"] "=" ENVIRON["VALUE"]; next } { print }' .env > "$tmp"
+  TMP_FILES+=("$tmp")
+  if grep -Eq "^[[:space:]]*${key}=" .env; then
+    KEY="$key" VALUE="$value" awk '
+      {
+        line = $0
+        sub(/\r$/, "", line)
+        trimmed = line
+        sub(/^[ \t]+/, "", trimmed)
+        if (index(trimmed, ENVIRON["KEY"] "=") == 1) {
+          print ENVIRON["KEY"] "=" ENVIRON["VALUE"]
+          next
+        }
+        print line
+      }
+    ' .env > "$tmp"
   else
     cat .env > "$tmp"
     printf '\n%s=%s\n' "$key" "$value" >> "$tmp"
@@ -63,6 +130,7 @@ set_env() {
   chmod 600 .env
   rm -f "$tmp"
 }
+EXISTING_COOKIE_SECURE="$(get_env COOKIE_SECURE)"
 set_env APP_MODE live
 set_env APP_USER "$APP_USER"
 set_env APP_PASSWORD_HASH "$APP_PASSWORD_HASH"
@@ -77,7 +145,9 @@ else
   set_env PVE_CA_HOST_PATH ""
   set_env PVE_CA_FILE ""
 fi
-set_env COOKIE_SECURE false
+if [[ -z "$EXISTING_COOKIE_SECURE" ]]; then
+  set_env COOKIE_SECURE false
+fi
 unset PVE_TOKEN_SECRET APP_PASSWORD_HASH SESSION_SECRET
 
 compose() {
@@ -85,12 +155,21 @@ compose() {
   if [[ -n "$PVE_CA_HOST_PATH" ]]; then
     args+=(-f docker-compose.ca.yml)
   fi
-  if grep -q '^USE_DOCKER_SOCKET=true$' .env 2>/dev/null; then
-    [[ -S /var/run/docker.sock ]] || { echo "ERROR: Docker socket was enabled in .env but /var/run/docker.sock is missing."; exit 1; }
+  if [[ "$(get_env USE_DOCKER_SOCKET)" == "true" ]]; then
+    local sock_path
+    sock_path="$(get_env DOCKER_SOCKET_PATH)"
+    sock_path="${sock_path:-/var/run/docker.sock}"
+    [[ -S "$sock_path" ]] || { echo "ERROR: Docker socket was enabled in .env but $sock_path is missing."; exit 1; }
     args+=(-f docker-compose.docker.yml)
+  fi
+  if [[ -f docker-compose.local.yml ]]; then
+    args+=(-f docker-compose.local.yml)
   fi
   "${args[@]}" "$@"
 }
+
+APP_PORT="$(get_env PORT)"
+APP_PORT="${APP_PORT:-8091}"
 
 echo
 echo "Live configuration saved to .env (permissions 600)."
@@ -117,5 +196,5 @@ if [[ "$API_OK" != true ]]; then
 fi
 
 echo
-echo "NEXUS is installed in LIVE mode and connected to Proxmox at http://<YOUR-DOCKER-LXC-IP>:8091"
+echo "NEXUS is installed in LIVE mode and connected to Proxmox at http://<YOUR-DOCKER-LXC-IP>:${APP_PORT}"
 echo "For remote access, use a private VPN or HTTPS reverse proxy (and set COOKIE_SECURE=true behind HTTPS)."

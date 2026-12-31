@@ -8,24 +8,26 @@ const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'do
 const ACTIONS = new Set(['up', 'down', 'pull', 'update']);
 const PROJECT_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/;
 const activeProjects = new Set();
-const historyFile = path.join(process.env.NEXUS_DATA_DIR || '/data', 'compose-update-history.json');
+const dataDir = () => process.env.NEXUS_DATA_DIR || '/data';
+const historyFile = () => path.join(dataDir(), 'compose-update-history.json');
 let historyWriteQueue = Promise.resolve();
 
 async function readHistory() {
   try {
-    const parsed = JSON.parse(await fs.readFile(historyFile, 'utf8'));
+    const parsed = JSON.parse(await fs.readFile(historyFile(), 'utf8'));
     return Array.isArray(parsed) ? parsed.filter(item => item && typeof item === 'object').slice(0, 100) : [];
   } catch (error) { if (error.code === 'ENOENT') return []; throw new Error('Compose update history is unreadable; refusing to overwrite it.'); }
 }
 function writeHistoryEntry(entry) {
   const operation = historyWriteQueue.then(async () => {
-    await fs.mkdir(path.dirname(historyFile), { recursive: true });
+    const file = historyFile();
+    await fs.mkdir(path.dirname(file), { recursive: true });
     const history = await readHistory();
     history.unshift(entry);
     const bounded = history.slice(0, 100);
-    const temporary = `${historyFile}.${process.pid}.tmp`;
+    const temporary = `${file}.${process.pid}.tmp`;
     await fs.writeFile(temporary, JSON.stringify(bounded, null, 2), { mode: 0o600 });
-    await fs.rename(temporary, historyFile);
+    await fs.rename(temporary, file);
   });
   historyWriteQueue = operation.catch(() => {});
   return operation;
@@ -76,7 +78,8 @@ export async function listComposeProjects() {
   return projects.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function runCommand(executable, args, { cwd, timeoutMs = 120000 } = {}) {
+async function runCommand(executable, args, { cwd, timeoutMs = 120000 } = {}) {
+  await fs.mkdir('/tmp/nexus-docker-config', { recursive: true });
   return new Promise((resolve, reject) => {
     const safeEnv = {
       PATH: process.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
@@ -85,16 +88,40 @@ function runCommand(executable, args, { cwd, timeoutMs = 120000 } = {}) {
       ...(config.dockerSocketPath ? { DOCKER_HOST: `unix://${config.dockerSocketPath}` } : {}),
     };
     const child = spawn(executable, args, { cwd, env: safeEnv, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '', stderr = '', settled = false, timedOut = false;
-    const append = (current, chunk) => `${current}${chunk.toString('utf8')}`.slice(-80000);
+    let stdout = '', stderr = '', settled = false, timedOut = false, killTimer = null;
+    const clearTimers = () => {
+      clearTimeout(timer);
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+    };
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    const append = (current, chunk) => `${current}${chunk}`.slice(-80000);
     child.stdout.on('data', chunk => { stdout = append(stdout, chunk); });
     child.stderr.on('data', chunk => { stderr = append(stderr, chunk); });
-    const timer = setTimeout(() => { timedOut = true; child.kill('SIGTERM'); }, timeoutMs);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      killTimer = setTimeout(() => {
+        if (!settled) {
+          try { child.kill('SIGKILL'); } catch { /* Process may have already exited. */ }
+        }
+      }, 5000);
+      killTimer.unref?.();
+    }, timeoutMs);
     timer.unref?.();
-    child.on('error', error => { if (!settled) { settled = true; clearTimeout(timer); reject(new Error(`Unable to start Docker Compose CLI: ${error.message}`)); } });
+    child.once('exit', () => {
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+    });
+    child.on('error', error => { if (!settled) { settled = true; clearTimers(); reject(new Error(`Unable to start Docker Compose CLI: ${error.message}`)); } });
     child.on('close', (code, signal) => {
       if (settled) return;
-      settled = true; clearTimeout(timer);
+      settled = true; clearTimers();
       if (timedOut) return reject(new Error(`Docker Compose timed out after ${Math.round(timeoutMs / 1000)} seconds.`));
       if (code !== 0) return reject(new Error((stderr.trim() || stdout.trim() || `Docker Compose exited with ${signal || code}.`).slice(-3000)));
       resolve({ stdout: stdout.trim(), stderr: stderr.trim(), exitCode: code });
@@ -108,12 +135,27 @@ export async function inspectComposeProject(name) {
   const project = await readProjectDirectory(configuredRoot(), name);
   const baseArgs = ['compose', '--project-directory', project.directory, '--project-name', project.name, '--file', project.file];
   const result = await runCommand(config.dockerComposePath, [...baseArgs, 'ps', '--all', '--format', 'json', '--orphans=false'], { cwd: project.directory, timeoutMs: 20000 });
-  const rows = result.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const trimmed = result.stdout.trim();
+  let parsedItems = [];
+  let parsedAsArray = false;
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        parsedItems = parsed;
+        parsedAsArray = true;
+      }
+    } catch { /* Fall back to NDJSON parsing below. */ }
+  }
+  if (!parsedAsArray && trimmed) {
+    const rows = trimmed.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    for (const row of rows) {
+      try { parsedItems.push(JSON.parse(row)); } catch { continue; }
+    }
+  }
   const containers = [];
-  for (const row of rows) {
-    let item;
-    try { item = JSON.parse(row); } catch { continue; }
-    if (!item || typeof item !== 'object') continue;
+  for (const item of parsedItems) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const publishers = Array.isArray(item.Publishers) ? item.Publishers.slice(0, 12).map(port => {
       const target = Number(port.TargetPort), published = Number(port.PublishedPort);
       const protocol = String(port.Protocol || '').toLowerCase();
@@ -147,7 +189,6 @@ export async function runComposeProject({ name, action, confirmation = '' }) {
   if (activeProjects.has(name)) throw new Error(`Compose project ${name} already has an operation in progress.`);
   activeProjects.add(name);
   try {
-    await fs.mkdir('/tmp/nexus-docker-config', { recursive: true });
     const project = await readProjectDirectory(configuredRoot(), name);
     const baseArgs = ['compose', '--project-directory', project.directory, '--project-name', project.name, '--file', project.file];
     if (action === 'update') {

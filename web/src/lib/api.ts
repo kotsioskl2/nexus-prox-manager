@@ -4,6 +4,10 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
   onUnauthorized = fn;
 }
 
+export function triggerUnauthorized() {
+  onUnauthorized?.();
+}
+
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string> | undefined),
@@ -25,7 +29,7 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
       data = { error: text.slice(0, 200) };
     }
   }
-  if (res.status === 401) {
+  if (res.status === 401 && !path.startsWith('/api/auth/login')) {
     onUnauthorized?.();
     throw new Error('Please sign in to continue.');
   }

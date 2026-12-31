@@ -6,6 +6,37 @@ import { StorageAreaChart } from '../components/Charts';
 import { Badge, Card, CardHeader, EmptyState, Meter } from '../components/ui';
 import type { OverviewResponse, RrdSample } from '../types';
 
+function estimateDaysToFull(samples: RrdSample[], currentUsed: number, total: number): number | null {
+  if (!(total > 0) || currentUsed >= total) return null;
+  const pts = samples
+    .map((s) => {
+      const t = s.time != null && Number.isFinite(Number(s.time)) ? Number(s.time) : null;
+      const u = s.used != null && Number.isFinite(Number(s.used)) ? Number(s.used) : null;
+      return t !== null && u !== null ? { t, u } : null;
+    })
+    .filter((p): p is { t: number; u: number } => p !== null);
+  if (pts.length < 4) return null;
+  const t0 = pts[0].t;
+  const xs = pts.map((p) => (p.t - t0) / 86400000);
+  const ys = pts.map((p) => p.u);
+  const n = xs.length;
+  const meanX = xs.reduce((a, b) => a + b, 0) / n;
+  const meanY = ys.reduce((a, b) => a + b, 0) / n;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = xs[i] - meanX;
+    num += dx * (ys[i] - meanY);
+    den += dx * dx;
+  }
+  if (!(den > 0)) return null;
+  const slopeBytesPerDay = num / den;
+  if (!(slopeBytesPerDay > 0)) return null;
+  const days = (total - currentUsed) / slopeBytesPerDay;
+  if (!Number.isFinite(days) || days <= 0 || days > 3650) return null;
+  return Math.max(1, Math.round(days));
+}
+
 export function StorageView({ overview }: { overview: OverviewResponse | null }) {
   const pools = (overview?.resources || []).filter((r) => r.type === 'storage');
   const [selected, setSelected] = useState('');
@@ -13,22 +44,37 @@ export function StorageView({ overview }: { overview: OverviewResponse | null })
   const [samples, setSamples] = useState<RrdSample[]>([]);
   const [summary, setSummary] = useState<any>(null);
 
-  const active = pools.find((p) => `${p.node}:${p.storage}` === selected) || pools[0];
+  const active = pools.find((p) => (p.id || `${p.node}:${p.storage}`) === selected) || pools[0];
 
   useEffect(() => {
     if (!active?.node || !active?.storage) return;
+    let cancelled = false;
     api(
       `/api/nodes/${encodeURIComponent(active.node)}/storage/${encodeURIComponent(active.storage)}/rrd?timeframe=${timeframe}`
     )
       .then((res) => {
+        if (cancelled) return;
         setSamples(Array.isArray(res.samples) ? res.samples : []);
         setSummary(res.summary || res);
       })
       .catch(() => {
+        if (cancelled) return;
         setSamples([]);
         setSummary(null);
       });
+    return () => {
+      cancelled = true;
+    };
   }, [active?.node, active?.storage, timeframe]);
+
+  const activeUsed = Number(active?.disk ?? active?.used ?? 0);
+  const activeTotal = Number(active?.maxdisk ?? active?.total ?? 0);
+  const runwayDays =
+    typeof summary?.estimatedDaysToFull === 'number' && summary.estimatedDaysToFull > 0
+      ? Math.round(summary.estimatedDaysToFull)
+      : active
+      ? estimateDaysToFull(samples, activeUsed, activeTotal)
+      : null;
 
   return (
     <div className="space-y-6 animate-in">
@@ -47,9 +93,11 @@ export function StorageView({ overview }: { overview: OverviewResponse | null })
       {pools.length ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {pools.map((p) => {
-            const key = `${p.node}:${p.storage}`;
-            const usedPct = pct(p.disk, p.maxdisk);
-            const isSel = active && key === `${active.node}:${active.storage}`;
+            const key = p.id || `${p.node}:${p.storage}`;
+            const pUsed = p.disk ?? p.used;
+            const pTotal = p.maxdisk ?? p.total;
+            const usedPct = pct(pUsed, pTotal);
+            const isSel = active && key === (active.id || `${active.node}:${active.storage}`);
             return (
               <button
                 key={key}
@@ -76,8 +124,8 @@ export function StorageView({ overview }: { overview: OverviewResponse | null })
                 </div>
                 <Meter value={usedPct} tone="amber" />
                 <div className="flex justify-between text-xs text-[var(--text-muted)] mt-2.5 tabular-nums">
-                  <span>Used: {formatBytes(p.disk)}</span>
-                  <span>Total: {formatBytes(p.maxdisk)}</span>
+                  <span>Used: {formatBytes(pUsed)}</span>
+                  <span>Total: {formatBytes(pTotal)}</span>
                 </div>
               </button>
             );
@@ -114,22 +162,22 @@ export function StorageView({ overview }: { overview: OverviewResponse | null })
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 pt-4 border-t border-[var(--border)] text-xs tabular-nums">
             <div>
               <span className="text-[var(--text-soft)] block">Used</span>
-              <strong className="text-sm text-[var(--text)]">{formatBytes(active.disk)}</strong>
+              <strong className="text-sm text-[var(--text)]">{formatBytes(activeUsed)}</strong>
             </div>
             <div>
               <span className="text-[var(--text-soft)] block">Free</span>
               <strong className="text-sm text-[var(--text)]">
-                {formatBytes(Math.max(0, Number(active.maxdisk || 0) - Number(active.disk || 0)))}
+                {formatBytes(Math.max(0, activeTotal - activeUsed))}
               </strong>
             </div>
             <div>
               <span className="text-[var(--text-soft)] block">Total</span>
-              <strong className="text-sm text-[var(--text)]">{formatBytes(active.maxdisk)}</strong>
+              <strong className="text-sm text-[var(--text)]">{formatBytes(activeTotal)}</strong>
             </div>
             <div>
               <span className="text-[var(--text-soft)] block">Runway</span>
               <strong className="text-sm text-[var(--text)]">
-                {summary?.estimatedDaysToFull ? `~${summary.estimatedDaysToFull}d` : 'Stable / N/A'}
+                {runwayDays ? `~${runwayDays}d` : 'Stable / N/A'}
               </strong>
             </div>
           </div>

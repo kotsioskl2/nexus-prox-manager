@@ -3,13 +3,19 @@ import https from 'node:https';
 import { URLSearchParams } from 'node:url';
 import { config } from './config.js';
 
+const MAX_PVE_RESPONSE_BYTES = 10 * 1024 * 1024;
+const finiteOrNull = (v) => (v === null || v === undefined || v === '') ? null : (Number.isFinite(Number(v)) ? Number(v) : null);
+
 let cachedCaPath = '';
+let cachedCaMtimeMs = -1;
 let cachedCaPem = null;
 function getCaCert() {
   if (!config.caFile) return null;
-  if (config.caFile !== cachedCaPath || !cachedCaPem) {
+  const { mtimeMs } = fs.statSync(config.caFile);
+  if (config.caFile !== cachedCaPath || mtimeMs !== cachedCaMtimeMs || !cachedCaPem) {
     cachedCaPem = fs.readFileSync(config.caFile);
     cachedCaPath = config.caFile;
+    cachedCaMtimeMs = mtimeMs;
   }
   return cachedCaPem;
 }
@@ -36,9 +42,21 @@ function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders =
     };
     const request = https.request(target, options, (response) => {
       let raw = '';
+      let rawBytes = 0;
+      let exceeded = false;
       response.setEncoding('utf8');
-      response.on('data', chunk => { raw += chunk; });
+      response.on('data', chunk => {
+        if (exceeded) return;
+        rawBytes += Buffer.byteLength(chunk);
+        if (rawBytes > MAX_PVE_RESPONSE_BYTES) {
+          exceeded = true;
+          request.destroy(new Error('Proxmox API response exceeded the 10 MB safety limit.'));
+          return;
+        }
+        raw += chunk;
+      });
       response.on('end', () => {
+        if (exceeded) return;
         let parsed;
         try { parsed = raw ? JSON.parse(raw) : {}; }
         catch { return reject(new Error(`Proxmox returned non-JSON data (HTTP ${response.statusCode}).`)); }
@@ -89,7 +107,7 @@ export async function getOverview() {
   }));
   const tasksByNode = await Promise.all(nodeDetails.map(async (node) => {
     try {
-      const tasks = await pveRequest(`/nodes/${safeNodeName(node.node)}/tasks?limit=8&source=all&start=0&order=desc`);
+      const tasks = await pveRequest(`/nodes/${safeNodeName(node.node)}/tasks?limit=8&source=all&start=0`);
       return (tasks || []).map(task => ({ ...task, node: node.node }));
     } catch { return []; }
   }));
@@ -478,12 +496,12 @@ export async function getNodeMaintenance(node) {
   const [updates, repositories, history] = await Promise.all([
     read(`/nodes/${safeNode}/apt/update`),
     read(`/nodes/${safeNode}/apt/repositories`),
-    read(`/nodes/${safeNode}/apt/history?limit=8`),
+    read(`/nodes/${safeNode}/apt/history`),
   ]);
   return normalizeAptMaintenance({
     updates: Array.isArray(updates) ? updates : [],
     repositories: repositories && !repositories._error ? repositories : {},
-    history: Array.isArray(history) ? history : [],
+    history: Array.isArray(history) ? history.slice(0, 8) : [],
     errors: { updates: updates?._error, repositories: repositories?._error, history: history?._error },
   }, node);
 }
@@ -502,9 +520,10 @@ export async function getNodeInventory(node) {
   ]);
   const diskList = Array.isArray(disks) ? disks : [];
   const disksWithSmart = await Promise.all(diskList.map(async disk => {
-    if (!disk.dev) return { ...disk, smart: null, smartError: 'No device path supplied by Proxmox.' };
-    try { return { ...disk, smart: await getDiskSmart({ node, disk: disk.dev }) }; }
-    catch (error) { return { ...disk, smart: null, smartError: error.message }; }
+    const devPath = disk.devpath || disk.dev;
+    if (!devPath) return { ...disk, devpath: null, smart: null, smartError: 'No device path supplied by Proxmox.' };
+    try { return { ...disk, devpath: devPath, smart: await getDiskSmart({ node, disk: devPath }) }; }
+    catch (error) { return { ...disk, devpath: devPath, smart: null, smartError: error.message }; }
   }));
   return { node, storage: Array.isArray(storage) ? storage : [], network: normalizeNetworkInventory(network), services: Array.isArray(services) ? services : [], rrd: Array.isArray(rrd) ? rrd : [], disks: disksWithSmart, errors: { storage: storage?._error || null, network: network?._error || null, services: services?._error || null, rrd: rrd?._error || null, disks: disks?._error || null }, fetchedAt: new Date().toISOString() };
 }
@@ -574,8 +593,9 @@ export async function getResourceDetails({ node, type, vmid }) {
     read(`${base}/config`), read(`${base}/status/current`), read(`${base}/snapshot`),
     read(`${base}/firewall/options`), read(`${base}/firewall/rules`),
   ]);
-  const safeFields = new Set(['name', 'hostname', 'cores', 'sockets', 'memory', 'swap', 'ostype', 'cpu', 'scsihw', 'scsi0', 'scsi1', 'virtio0', 'rootfs', 'boot', 'bootdisk', 'onboot', 'agent', 'tags', 'description', 'ipconfig0', 'ipconfig1', 'ipconfig2', 'ipconfig3', 'ipconfig4', 'ipconfig5', 'ipconfig6', 'ipconfig7', 'ipconfig8', 'ipconfig9']);
-  const safeConfig = config && !config._error ? Object.fromEntries(Object.entries(config).filter(([key]) => safeFields.has(key) || /^net[0-9]{1,2}$/.test(key))) : null;
+  const safeFields = new Set(['name', 'hostname', 'cores', 'sockets', 'memory', 'swap', 'ostype', 'cpu', 'scsihw', 'scsi0', 'scsi1', 'virtio0', 'rootfs', 'boot', 'bootdisk', 'onboot', 'agent', 'tags', 'description', 'serial0', 'serial1', 'serial2', 'serial3', 'ipconfig0', 'ipconfig1', 'ipconfig2', 'ipconfig3', 'ipconfig4', 'ipconfig5', 'ipconfig6', 'ipconfig7', 'ipconfig8', 'ipconfig9']);
+  const safeDiskKey = /^(?:scsi|virtio|sata|ide|mp)\d{1,2}$|^efidisk0$|^tpmstate0$/;
+  const safeConfig = config && !config._error ? Object.fromEntries(Object.entries(config).filter(([key]) => safeFields.has(key) || /^net[0-9]{1,2}$/.test(key) || safeDiskKey.test(key))) : null;
   return {
     node, type: safeType, vmid: safeId, config: safeConfig,
     status: status?._error ? null : status,
@@ -608,8 +628,9 @@ export async function runNodeBackup({ node, vmid, storage, mode = 'snapshot', co
   const safeNode = safeNodeName(node), safeId = safeVmid(vmid);
   if (typeof storage !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(storage)) throw new Error('Invalid backup storage identifier.');
   if (!['snapshot', 'suspend', 'stop'].includes(mode)) throw new Error('Invalid backup mode.');
-  if (!['zstd', 'gzip', 'lzo', 'none'].includes(compress)) throw new Error('Invalid backup compression.');
-  const data = await pveRequest(`/nodes/${safeNode}/vzdump`, { method: 'POST', body: { vmid: safeId, storage, mode, compress } });
+  if (!['zstd', 'gzip', 'lzo', 'none', '0'].includes(compress)) throw new Error('Invalid backup compression.');
+  const pveCompress = compress === 'none' ? '0' : compress;
+  const data = await pveRequest(`/nodes/${safeNode}/vzdump`, { method: 'POST', body: { vmid: safeId, storage, mode, compress: pveCompress } });
   return { task: data, accepted: true };
 }
 
@@ -698,24 +719,24 @@ export async function getBackupPreflight({ node, type, vmid, storage }) {
   const diskEstimate = estimateProvisionedGuestBytes(safeType, guestConfig);
   const ownBackups = backups.filter(item => item.vmid === safeId && item.size > 0);
   const previousBytes = ownBackups.reduce((max, item) => Math.max(max, item.size), 0);
-  const available = Number(storageStatus?.avail);
-  const total = Number(storageStatus?.total);
-  const used = Number(storageStatus?.used);
+  const available = finiteOrNull(storageStatus?.avail);
+  const total = finiteOrNull(storageStatus?.total);
+  const used = finiteOrNull(storageStatus?.used);
   const estimateBytes = previousBytes || diskEstimate.bytes;
   const estimateBasis = previousBytes ? 'largest-existing-backup' : diskEstimate.bytes ? 'provisioned-virtual-disk-capacity' : 'unknown';
-  const enoughForEstimate = Number.isFinite(available) && available >= 0 && estimateBytes > 0 ? available >= estimateBytes : null;
+  const enoughForEstimate = available !== null && available >= 0 && estimateBytes > 0 ? available >= estimateBytes : null;
   const warnings = [];
   if (estimateBasis === 'largest-existing-backup') warnings.push('Estimate uses the largest existing backup for this guest. Compression and guest data may change the next backup size.');
   else if (estimateBasis === 'provisioned-virtual-disk-capacity') warnings.push('No previous backup was found. The estimate uses configured virtual disk sizes as a conservative reference; thin provisioning, sparse blocks and compression can make actual backup size different.');
   else warnings.push('NEXUS could not derive a reliable size estimate from the guest configuration or existing archives. Check capacity manually.');
   if (enoughForEstimate === false) warnings.push('Available capacity is below the reference estimate. Do not start until you have checked the destination and freed space or selected another storage.');
   if (enoughForEstimate === true) warnings.push('Available space exceeds the reference estimate, but this is not a guarantee of success. Keep additional headroom for concurrent workloads.');
-  if (!Number.isFinite(available)) warnings.push('Proxmox did not return available storage capacity.');
+  if (available === null) warnings.push('Proxmox did not return available storage capacity.');
   return {
     node: safeNode, type: safeType, vmid: safeId,
-    storage: { id: storage, total: Number.isFinite(total) ? total : null, used: Number.isFinite(used) ? used : null, available: Number.isFinite(available) ? available : null, content },
+    storage: { id: storage, total, used, available, content },
     estimate: { bytes: estimateBytes, basis: estimateBasis, diskBreakdown: diskEstimate.disks, previousBackupCount: ownBackups.length },
-    capacity: { enoughForEstimate, marginBytes: Number.isFinite(available) && estimateBytes > 0 ? available - estimateBytes : null },
+    capacity: { enoughForEstimate, marginBytes: available !== null && estimateBytes > 0 ? available - estimateBytes : null },
     warnings,
     advisoryOnly: true,
     checkedAt: new Date().toISOString(),
@@ -726,7 +747,7 @@ export function validateRestoreInput({ node, type, archive, newVmid, storage }) 
   const safeNode = safeNodeName(node);
   const safeType = safeResourceType(type);
   const targetId = safeVmid(newVmid);
-  if (typeof archive !== 'string' || archive.length > 255 || !/^[a-zA-Z0-9._-]+:backup\/vzdump-(?:qemu|lxc)-[0-9]+-[0-9_-]+\.(?:vma\.(?:zst|lzo|gz)|tar\.(?:zst|lzo|gz))$/.test(archive)) {
+  if (typeof archive !== 'string' || archive.length > 255 || !/^[a-zA-Z0-9._-]+:backup\/vzdump-(?:qemu|lxc)-[0-9]+-[0-9_-]+\.(?:vma|tar)(?:\.(?:zst|lzo|gz))?$/.test(archive)) {
     throw new Error('Select a valid Proxmox vzdump backup archive.');
   }
   const archiveType = archive.includes(':backup/vzdump-qemu-') ? 'qemu' : 'lxc';
@@ -796,8 +817,10 @@ export async function restorePbsSnapshot(args) {
   ]);
   const collision = (Array.isArray(resources) ? resources : []).some(item => Number(item.vmid) === input.newVmid);
   if (collision) throw new Error(`Guest ID ${input.newVmid} is already in use somewhere in the cluster. Choose another ID.`);
+  const targetNode = decodeURIComponent(input.node);
   const sourceStore = (Array.isArray(storages) ? storages : []).find(item =>
-    item.type === 'pbs' && item.datastore === args.store && item.disable !== 1 && item.disable !== true
+    item.type === 'pbs' && item.datastore === args.store && item.disable !== 1 && item.disable !== true &&
+    (!item.nodes || String(item.nodes).split(',').map((s) => s.trim()).includes(targetNode))
   );
   if (!sourceStore?.storage) throw new Error(`No active Proxmox PBS storage is configured for datastore ${args.store}. Add that datastore under Datacenter → Storage first.`);
   const pveStorageId = String(sourceStore.storage);
@@ -812,8 +835,8 @@ export async function restorePbsSnapshot(args) {
     if (!targetStorage) throw new Error('The selected target storage is not active on the destination node.');
     const required = input.type === 'qemu' ? 'images' : 'rootdir';
     if (!String(targetStorage.content || '').split(',').map(value => value.trim()).includes(required)) throw new Error(`Target storage ${input.targetStorage} does not support ${required}.`);
-    const availableBytes = Number(status?.avail);
-    if (Number.isFinite(availableBytes) && availableBytes <= 0) throw new Error('The selected target storage reports no free space.');
+    const availableBytes = finiteOrNull(status?.avail);
+    if (availableBytes !== null && availableBytes <= 0) throw new Error('The selected target storage reports no free space.');
   }
   const timestamp = new Date(input.backupTime * 1000).toISOString().replace('.000Z', 'Z');
   const archive = `${pveStorageId}:backup/${input.backupType}/${input.backupId}/${timestamp}`;
@@ -926,7 +949,7 @@ export async function getProvisioningCatalog(node) {
     node,
     capacity: normalizeProvisioningCapacity(nodeStatus, resources, safeNode),
     capacityError: nodeStatus?._error || null,
-    storages: storage.map(item => ({ storage: item.storage, content: String(item.content || '').split(',').map(value => value.trim()), active: Boolean(item.active), total: Number(item.total) || 0, used: Number(item.used) || 0, avail: Number(item.avail) || 0 })),
+    storages: storage.map(item => ({ storage: item.storage, content: String(item.content || '').split(',').map(value => value.trim()), active: Boolean(item.active), total: Number(item.total) || 0, used: Number(item.used) || 0, avail: finiteOrNull(item.avail) })),
     isoVolumes: isoVolumes.sort((a, b) => a.name.localeCompare(b.name)),
     templates: templates.sort((a, b) => a.name.localeCompare(b.name)),
     bridges: [...new Set(bridges)].sort(),

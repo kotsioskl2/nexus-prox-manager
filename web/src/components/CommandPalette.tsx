@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Box,
@@ -14,8 +14,9 @@ import {
   Grid2x2,
   Clock,
   Terminal,
+  X,
 } from 'lucide-react';
-import { cn } from '../lib/format';
+import { cn, isRunning } from '../lib/format';
 import type { Bookmark, DockerContainer, OpsTab, ProxmoxResource, ViewId } from '../types';
 
 interface PaletteItem {
@@ -50,6 +51,7 @@ export function CommandPalette({
 }) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -84,7 +86,7 @@ export function CommandPalette({
         run: () => onOpenGuest(r, 'summary'),
       }));
     const shells: PaletteItem[] = resources
-      .filter((r) => (r.type === 'qemu' || r.type === 'lxc') && r.status === 'running')
+      .filter((r) => (r.type === 'qemu' || r.type === 'lxc') && isRunning(r.status))
       .map((r) => ({
         id: `sh-${r.type}-${r.vmid}`,
         group: 'Shell & Console',
@@ -125,6 +127,12 @@ export function CommandPalette({
   }, [query]);
 
   useEffect(() => {
+    if (!open || !listRef.current) return;
+    const activeEl = listRef.current.querySelector<HTMLElement>('[data-palette-active="true"]');
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [open, index, items.length]);
+
+  useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -163,8 +171,16 @@ export function CommandPalette({
           <kbd className="hidden sm:inline font-mono text-[10px] px-1.5 py-0.5 rounded border border-[var(--border-strong)] text-[var(--text-soft)]">
             ESC
           </kbd>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close search"
+            className="sm:hidden p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-slate-500/10 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
-        <div className="max-h-[55vh] overflow-y-auto p-2">
+        <div ref={listRef} className="max-h-[55vh] overflow-y-auto p-2">
           {!items.length && (
             <div className="text-center py-8 text-sm text-[var(--text-muted)]">No matching items.</div>
           )}
@@ -172,6 +188,7 @@ export function CommandPalette({
             <button
               key={item.id}
               type="button"
+              data-palette-active={i === index ? 'true' : undefined}
               onMouseEnter={() => setIndex(i)}
               onClick={() => {
                 item.run();
@@ -181,7 +198,7 @@ export function CommandPalette({
                 'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer',
                 i === index
                   ? 'bg-cyan-400/12 text-[var(--text)] border border-cyan-400/25'
-                  : 'border border-transparent text-[var(--text-muted)] hover:bg-white/5'
+                  : 'border border-transparent text-[var(--text-muted)] hover:bg-slate-500/10'
               )}
             >
               <span className={cn('shrink-0', i === index ? 'text-cyan-300' : 'text-[var(--text-soft)]')}>

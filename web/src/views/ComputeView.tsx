@@ -42,6 +42,7 @@ export function ComputeView({
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [activeTask, setActiveTask] = useState<{ node: string; upid: string; title: string } | null>(null);
+  const [busyGuestKey, setBusyGuestKey] = useState<string | null>(null);
 
   const allGuests = (overview?.resources || []).filter((r) => r.type === 'qemu' || r.type === 'lxc');
   const filtered = allGuests.filter((g) => {
@@ -68,6 +69,8 @@ export function ComputeView({
       tone: action === 'start' ? 'primary' : action === 'reboot' ? 'amber' : 'danger',
     });
     if (!ok) return;
+    const gKey = guest.id || `${guest.type}:${guest.node}:${guest.vmid}`;
+    setBusyGuestKey(gKey);
     try {
       const res = await api(
         `/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/${action}`,
@@ -77,6 +80,8 @@ export function ComputeView({
       onRefresh();
     } catch (err: any) {
       toast(err.message, 'error');
+    } finally {
+      setBusyGuestKey((prev) => (prev === gKey ? null : prev));
     }
   }
 
@@ -153,8 +158,10 @@ export function ComputeView({
             const cpu = Math.min(100, Math.round(Number(g.cpu || 0) * 100));
             const ram = pct(g.mem, g.maxmem);
             const disk = pct(g.disk, g.maxdisk);
+            const gKey = g.id || `${g.type}:${g.node}:${g.vmid}`;
+            const isBusy = busyGuestKey === gKey;
             return (
-              <Card key={g.id} className="flex flex-col gap-4 hover:border-cyan-400/35 transition-all">
+              <Card key={gKey} className="flex flex-col gap-4 hover:border-cyan-400/35 transition-all">
                 <button
                   type="button"
                   onClick={() => onSelectGuest(g)}
@@ -199,18 +206,18 @@ export function ComputeView({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 pt-3 border-t border-[var(--border)]">
+                <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[var(--border)]">
                   {running ? (
                     <>
-                      <Button size="sm" variant="secondary" className="flex-1" onClick={() => powerAction(g, 'reboot')}>
+                      <Button size="sm" variant="secondary" className="flex-1" disabled={isBusy} onClick={() => powerAction(g, 'reboot')}>
                         <RotateCcw className="w-3.5 h-3.5" /> Reboot
                       </Button>
-                      <Button size="sm" variant="secondary" className="flex-1" onClick={() => powerAction(g, 'shutdown')}>
+                      <Button size="sm" variant="secondary" className="flex-1" disabled={isBusy} onClick={() => powerAction(g, 'shutdown')}>
                         <Power className="w-3.5 h-3.5" /> Stop
                       </Button>
                     </>
                   ) : (
-                    <Button size="sm" variant="primary" className="flex-1" onClick={() => powerAction(g, 'start')}>
+                    <Button size="sm" variant="primary" className="flex-1" disabled={isBusy} onClick={() => powerAction(g, 'start')}>
                       <Play className="w-3.5 h-3.5" /> Start
                     </Button>
                   )}
@@ -289,31 +296,53 @@ function GuestDetailDrawer({
   const [snapDesc, setSnapDesc] = useState('');
   const [cloneId, setCloneId] = useState('');
   const [cloneName, setCloneName] = useState('');
+  const [snapBusy, setSnapBusy] = useState(false);
+  const [cloneBusy, setCloneBusy] = useState(false);
+  const [rollbackBusy, setRollbackBusy] = useState<string | null>(null);
   const [drawerTask, setDrawerTask] = useState<{ node: string; upid: string; title: string } | null>(null);
 
   useEffect(() => {
     if (!guest) return;
+    let cancelled = false;
     setTab(initialTab);
     setDrawerTask(null);
+    setSamples([]);
     setLoading(true);
     setDetail(null);
     api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/details`)
-      .then((res) => setDetail(res))
-      .catch((err) => toast(err.message, 'error'))
-      .finally(() => setLoading(false));
-  }, [guest, initialTab]);
+      .then((res) => {
+        if (!cancelled) setDetail(res);
+      })
+      .catch((err) => {
+        if (!cancelled) toast(err.message, 'error');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [guest, initialTab, toast]);
 
   useEffect(() => {
     if (!guest || tab !== 'perf') return;
+    let cancelled = false;
     api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/rrd?timeframe=${rrdTf}`)
-      .then((res) => setSamples(Array.isArray(res.samples) ? res.samples : []))
-      .catch(() => setSamples([]));
+      .then((res) => {
+        if (!cancelled) setSamples(Array.isArray(res.samples) ? res.samples : []);
+      })
+      .catch(() => {
+        if (!cancelled) setSamples([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [guest, tab, rrdTf]);
 
   if (!guest) return null;
   const running = isRunning(detail?.status?.status || guest.status);
   const cfg = detail?.config || {};
-  const serialPorts = Object.keys(cfg).filter((k) => /^serial\d+$/.test(k));
+  const serialPorts = Object.keys(cfg).filter((k) => /^serial[0-3]$/.test(k));
   const netKeys = Object.keys(cfg).filter((k) => /^net\d+$/.test(k));
   const snapshots: any[] = Array.isArray(detail?.snapshots)
     ? detail.snapshots.filter((s: any) => s.name && s.name !== 'current')
@@ -321,7 +350,8 @@ function GuestDetailDrawer({
 
   async function createSnap(e: React.FormEvent) {
     e.preventDefault();
-    if (!guest) return;
+    if (!guest || snapBusy) return;
+    setSnapBusy(true);
     try {
       const res = await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/snapshots`, {
         method: 'POST',
@@ -335,11 +365,13 @@ function GuestDetailDrawer({
       setDetail(refreshed);
     } catch (err: any) {
       toast(err.message, 'error');
+    } finally {
+      setSnapBusy(false);
     }
   }
 
   async function rollback(name: string) {
-    if (!guest) return;
+    if (!guest || rollbackBusy) return;
     const phrase = `ROLLBACK ${guest.vmid}`;
     const res = await confirm({
       title: `Roll back ${guest.name || guest.vmid}?`,
@@ -349,21 +381,27 @@ function GuestDetailDrawer({
       expectedText: phrase,
     });
     if (res !== phrase) return;
+    setRollbackBusy(name);
     try {
-      await api(
+      const rbRes = await api(
         `/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/snapshots/${encodeURIComponent(name)}/rollback`,
         { method: 'POST', body: JSON.stringify({ confirmation: phrase }) }
       );
+      if (rbRes?.task) {
+        setDrawerTask({ node: guest.node, upid: rbRes.task, title: `Rollback ${guest.vmid} → ${name}` });
+      }
       toast('Rollback task accepted.');
       onRefresh();
     } catch (err: any) {
       toast(err.message, 'error');
+    } finally {
+      setRollbackBusy(null);
     }
   }
 
   async function clone(e: React.FormEvent) {
     e.preventDefault();
-    if (!guest) return;
+    if (!guest || cloneBusy) return;
     const newVmid = Number(cloneId);
     const ok = await confirm({
       title: `Full clone guest ${guest.vmid}?`,
@@ -372,6 +410,7 @@ function GuestDetailDrawer({
       tone: 'primary',
     });
     if (!ok) return;
+    setCloneBusy(true);
     try {
       const res = await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/clone`, {
         method: 'POST',
@@ -384,6 +423,8 @@ function GuestDetailDrawer({
       onRefresh();
     } catch (err: any) {
       toast(err.message, 'error');
+    } finally {
+      setCloneBusy(false);
     }
   }
 
@@ -473,6 +514,7 @@ function GuestDetailDrawer({
         ) : tab === 'console' ? (
           <div>
             <GuestTerminal
+              key={`${guest.node}:${guest.type}:${guest.vmid}`}
               node={guest.node}
               type={guest.type as 'qemu' | 'lxc'}
               vmid={Number(guest.vmid)}
@@ -480,7 +522,12 @@ function GuestDetailDrawer({
               serialPorts={serialPorts}
             />
             {guest.type === 'qemu' && (
-              <QemuVncConsole node={guest.node} vmid={Number(guest.vmid)} running={running} />
+              <QemuVncConsole
+                key={`vnc:${guest.node}:${guest.vmid}`}
+                node={guest.node}
+                vmid={Number(guest.vmid)}
+                running={running}
+              />
             )}
           </div>
         ) : (
@@ -511,8 +558,8 @@ function GuestDetailDrawer({
                         </div>
                       </div>
                       {snapshotRollbackEnabled && (
-                        <Button size="sm" variant="danger" onClick={() => rollback(s.name)}>
-                          Roll back
+                        <Button size="sm" variant="danger" disabled={rollbackBusy !== null} onClick={() => rollback(s.name)}>
+                          {rollbackBusy === s.name ? 'Rolling back…' : 'Roll back'}
                         </Button>
                       )}
                     </div>
@@ -536,8 +583,8 @@ function GuestDetailDrawer({
                   value={snapDesc}
                   onChange={(e) => setSnapDesc(e.target.value)}
                 />
-                <Button type="submit" variant="primary">
-                  Create snapshot
+                <Button type="submit" variant="primary" disabled={snapBusy}>
+                  {snapBusy ? 'Creating…' : 'Create snapshot'}
                 </Button>
               </form>
             </div>
@@ -564,8 +611,8 @@ function GuestDetailDrawer({
                   onChange={(e) => setCloneName(e.target.value)}
                   required
                 />
-                <Button type="submit" variant="secondary">
-                  Clone guest
+                <Button type="submit" variant="secondary" disabled={cloneBusy}>
+                  {cloneBusy ? 'Cloning…' : 'Clone guest'}
                 </Button>
               </form>
             </div>
@@ -608,20 +655,44 @@ function CreateGuestDrawer({
   const [busy, setBusy] = useState(false);
 
   const activeNode = node && nodes.includes(node) ? node : nodes[0] || '';
+  const requiredContent = type === 'qemu' ? 'images' : 'rootdir';
+  const filteredStorages = (catalog?.storages || []).filter((s: any) => {
+    if (!s?.content) return true;
+    const parts = Array.isArray(s.content)
+      ? s.content.map(String)
+      : String(s.content).split(',').map((v) => v.trim());
+    return parts.includes(requiredContent);
+  });
 
   useEffect(() => {
     if (!open || !activeNode) return;
+    let cancelled = false;
     api(`/api/nodes/${encodeURIComponent(activeNode)}/provisioning`)
       .then((res) => {
+        if (cancelled) return;
         setCatalog(res);
         setVmid(String(res.nextVmid || ''));
-        setStorage(res.storages?.[0]?.storage || '');
         setBridge(res.bridges?.[0] || '');
         setIso(res.isoVolumes?.[0]?.volid || '');
         setTemplate(res.templates?.[0]?.volid || '');
       })
-      .catch((err) => toast(err.message, 'error'));
-  }, [open, activeNode]);
+      .catch((err) => {
+        if (!cancelled) toast(err.message, 'error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeNode, toast]);
+
+  useEffect(() => {
+    if (!filteredStorages.length) {
+      setStorage('');
+      return;
+    }
+    if (!filteredStorages.some((s: any) => s.storage === storage)) {
+      setStorage(filteredStorages[0].storage || '');
+    }
+  }, [type, catalog, storage, filteredStorages]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -709,14 +780,14 @@ function CreateGuestDrawer({
             <input className="nexus-input tabular-nums" type="number" min={1} max={32} value={cores} onChange={(e) => setCores(e.target.value)} required />
           </Field>
           <Field label="Memory (MB)">
-            <input className="nexus-input tabular-nums" type="number" min={128} value={memory} onChange={(e) => setMemory(e.target.value)} required />
+            <input className="nexus-input tabular-nums" type="number" min={type === 'qemu' ? 512 : 128} value={memory} onChange={(e) => setMemory(e.target.value)} required />
           </Field>
           <Field label="Disk (GB)">
-            <input className="nexus-input tabular-nums" type="number" min={2} value={diskGb} onChange={(e) => setDiskGb(e.target.value)} required />
+            <input className="nexus-input tabular-nums" type="number" min={type === 'qemu' ? 8 : 2} value={diskGb} onChange={(e) => setDiskGb(e.target.value)} required />
           </Field>
           <Field label="Storage">
             <select className="nexus-input" value={storage} onChange={(e) => setStorage(e.target.value)} required>
-              {(catalog?.storages || []).map((s: any) => (
+              {filteredStorages.map((s: any) => (
                 <option key={s.storage} value={s.storage}>{s.storage}</option>
               ))}
             </select>

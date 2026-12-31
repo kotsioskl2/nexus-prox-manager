@@ -9,11 +9,11 @@ import {
   ShieldCheck,
   Stethoscope,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, triggerUnauthorized } from '../lib/api';
 import { Badge, Button, Card, CardHeader } from '../components/ui';
 import type { DiagnosticsResponse, StatusResponse } from '../types';
 
-const RESET_PW_CMD = `read -r -s -p "New NEXUS password (12+ chars): " P && echo && test "\${#P}" -ge 12 && H="$(printf '%s' "$P" | pct exec 101 -- docker exec -i nexus-server-manager node --input-type=module -e "import { randomBytes, scryptSync } from 'node:crypto'; let p=''; process.stdin.setEncoding('utf8'); process.stdin.on('data',c=>p+=c); process.stdin.on('end',()=>{const s=randomBytes(16); console.log(s.toString('hex')+':'+scryptSync(p,s,64).toString('hex'))})")" && unset P && pct exec 101 -- bash -euo pipefail -c "cd /opt/nexus; grep -v '^APP_PASSWORD_HASH=' .env > .env.tmp; printf 'APP_PASSWORD_HASH=%s\\n' '$H' >> .env.tmp; mv .env.tmp .env; chmod 600 .env; docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d --force-recreate nexus" && unset H && echo "DONE"`;
+const RESET_PW_CMD = `read -r -s -p "New NEXUS password (12+ chars): " P && echo && test "\${#P}" -ge 12 && H="$(printf '%s' "$P" | pct exec <CT_ID> -- docker exec -i nexus-server-manager node --input-type=module -e "import { randomBytes, scryptSync } from 'node:crypto'; let p=''; process.stdin.setEncoding('utf8'); process.stdin.on('data',c=>p+=c); process.stdin.on('end',()=>{const s=randomBytes(16); console.log(s.toString('hex')+':'+scryptSync(p,s,64).toString('hex'))})")" && unset P && pct exec <CT_ID> -- bash -euo pipefail -c "cd /opt/nexus; grep -v '^APP_PASSWORD_HASH=' .env > .env.tmp; printf 'APP_PASSWORD_HASH=%s\\n' '$H' >> .env.tmp; mv .env.tmp .env; chmod 600 .env; ./run.sh start" && unset H && echo "DONE"`;
 
 export function SettingsView({
   status,
@@ -72,14 +72,20 @@ export function SettingsView({
     setExporting(true);
     try {
       const res = await fetch('/api/export-state', { credentials: 'same-origin' });
+      if (res.status === 401) {
+        triggerUnauthorized();
+        throw new Error('Please sign in to continue.');
+      }
       if (!res.ok) throw new Error(`Export failed (${res.status}).`);
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = `nexus-state-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast('Exported schedules, bookmarks, alerts, and audit log (no secrets).');
     } catch (err: any) {
       toast(err.message, 'error');
@@ -128,9 +134,9 @@ export function SettingsView({
               ['Alert Webhook', status?.webhookConfigured ? `Configured (${status.webhookFormat || 'auto'})` : 'Not configured'],
               ['Snapshot Rollback', status?.snapshotRollbackEnabled ? 'Enabled' : 'Disabled'],
             ].map(([k, v]) => (
-              <div key={String(k)} className="flex items-center justify-between py-2.5 gap-3">
-                <span className="text-[var(--text-muted)]">{k}</span>
-                <strong className="font-mono text-xs text-[var(--text)]">{v}</strong>
+              <div key={String(k)} className="flex items-center justify-between py-2.5 gap-3 min-w-0">
+                <span className="text-[var(--text-muted)] shrink-0">{k}</span>
+                <strong className="font-mono text-xs text-[var(--text)] truncate max-w-[60%] text-right break-all">{v}</strong>
               </div>
             ))}
           </div>
@@ -234,7 +240,7 @@ export function SettingsView({
             }
           />
           <div className="space-y-3">
-            <pre className="p-3 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-[11px] font-mono text-cyan-200 overflow-x-auto whitespace-pre-wrap break-all">
+            <pre className="dark-surface p-3 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-[11px] font-mono text-cyan-200 overflow-x-auto whitespace-pre-wrap break-all">
               {updateInfo?.updateCommand || "pct exec 101 -- bash -c 'curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash'"}
             </pre>
             <Button
@@ -256,14 +262,14 @@ export function SettingsView({
           <CardHeader
             eyebrow="Account"
             title="Change NEXUS password"
-            description="Because NEXUS runs read-only and never mounts .env writable, change passwords from your Proxmox host shell."
+            description="Because NEXUS runs read-only and never mounts .env writable, change passwords from your Proxmox host shell. Adjust <CT_ID> to your Docker LXC ID."
             action={
               <Button size="sm" variant="secondary" onClick={copyResetCmd}>
                 <Copy className="w-3.5 h-3.5" /> Copy
               </Button>
             }
           />
-          <pre className="p-3 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-[11px] font-mono text-cyan-200 overflow-x-auto whitespace-pre-wrap break-all">
+          <pre className="dark-surface p-3 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-[11px] font-mono text-cyan-200 overflow-x-auto whitespace-pre-wrap break-all">
             {RESET_PW_CMD}
           </pre>
           <div className="flex items-center gap-2 text-[11px] text-[var(--text-soft)] mt-2.5">

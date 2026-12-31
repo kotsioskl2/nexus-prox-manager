@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Shield } from 'lucide-react';
 import { api } from '../../lib/api';
 import { formatBytes, formatDateTime, pct } from '../../lib/format';
@@ -6,25 +6,72 @@ import { Badge, Button, Card, CardHeader, Drawer, EmptyState, Field, Meter } fro
 import { TaskMonitor } from '../../components/TaskMonitor';
 import type { ConfirmOptions, ProxmoxResource } from '../../types';
 
+function snapshotId(s: any): string {
+  return `${s.store}:${s.backupType}:${s.backupId}:${s.backupTime}`;
+}
+
 export function PbsTab({
   pbs,
+  loading = false,
+  error = '',
   nodes,
   storages,
   toast,
   confirm,
 }: {
   pbs: any;
+  loading?: boolean;
+  error?: string;
   nodes: string[];
   storages: ProxmoxResource[];
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
 }) {
-  const [taskLog, setTaskLog] = useState<{ title: string; lines: string[]; status: string } | null>(null);
+  const [taskLog, setTaskLog] = useState<{ title: string; lines: string[]; status: string; loading?: boolean } | null>(null);
+  const taskTokenRef = useRef(0);
   const [snapKey, setSnapKey] = useState('');
   const [destNode, setDestNode] = useState(nodes[0] || '');
   const [newVmid, setNewVmid] = useState('');
   const [targetStorage, setTargetStorage] = useState('');
+  const [restoreBusy, setRestoreBusy] = useState(false);
   const [activeTask, setActiveTask] = useState<{ node: string; upid: string; title: string } | null>(null);
+
+  useEffect(() => {
+    if (!destNode && nodes[0]) setDestNode(nodes[0]);
+  }, [destNode, nodes]);
+
+  const snapshots: any[] = Array.isArray(pbs?.snapshots) ? pbs.snapshots : [];
+  const tasks: any[] = Array.isArray(pbs?.tasks) ? pbs.tasks : [];
+  const selectedSnap = snapshots.find((s) => snapshotId(s) === snapKey);
+
+  const requiredContent = selectedSnap?.backupType === 'ct' ? 'rootdir' : selectedSnap?.backupType === 'vm' ? 'images' : null;
+  const targetStorages = storages.filter((s) => {
+    if (!requiredContent || !s.content) return true;
+    return s.content.split(',').map((v) => v.trim()).includes(requiredContent);
+  });
+
+  useEffect(() => {
+    if (targetStorage && !targetStorages.some((s) => s.storage === targetStorage)) {
+      setTargetStorage('');
+    }
+  }, [snapKey, targetStorage, targetStorages]);
+
+  if (loading && !pbs) {
+    return (
+      <Card>
+        <div className="py-8 text-center text-sm text-[var(--text-muted)]">Loading Proxmox Backup Server…</div>
+      </Card>
+    );
+  }
+
+  if (error) {
+    return (
+      <Card>
+        <CardHeader eyebrow="Backup Server · Read Only" title="Proxmox Backup Server" />
+        <EmptyState icon={<Shield className="w-6 h-6 text-rose-400" />} title="Unable to reach PBS" description={error} />
+      </Card>
+    );
+  }
 
   if (!pbs?.configured) {
     return (
@@ -39,12 +86,12 @@ export function PbsTab({
     );
   }
 
-  const snapshots: any[] = Array.isArray(pbs.snapshots) ? pbs.snapshots : [];
-  const tasks: any[] = Array.isArray(pbs.tasks) ? pbs.tasks : [];
-
   async function openTask(upid: string) {
+    const token = ++taskTokenRef.current;
+    setTaskLog({ title: upid, lines: [], status: 'loading', loading: true });
     try {
       const res = await api<any>(`/api/pbs/tasks/${encodeURIComponent(upid)}`);
+      if (token !== taskTokenRef.current) return;
       const lines: string[] = Array.isArray(res.lines)
         ? res.lines.map((l: any) => (typeof l === 'string' ? l : l?.text || ''))
         : Array.isArray(res.log)
@@ -54,16 +101,19 @@ export function PbsTab({
         title: upid,
         lines,
         status: res.exitStatus || res.status || 'unknown',
+        loading: false,
       });
     } catch (err: any) {
+      if (token !== taskTokenRef.current) return;
+      setTaskLog({ title: upid, lines: [err.message || 'Unable to load PBS task log.'], status: 'error', loading: false });
       toast(err.message, 'error');
     }
   }
 
   async function submitPbsRestore(e: React.FormEvent) {
     e.preventDefault();
-    const snap = snapshots[Number(snapKey)];
-    if (!snap) return;
+    const snap = snapshots.find((s) => snapshotId(s) === snapKey);
+    if (!snap || restoreBusy) return;
     const vState = String(snap.verification?.state || snap.verification || 'unverified');
     if (vState === 'failed') {
       toast('Cannot restore a snapshot with failed verification.', 'error');
@@ -81,6 +131,7 @@ export function PbsTab({
       expectedText: phrase,
     });
     if (res !== phrase) return;
+    setRestoreBusy(true);
     try {
       const restoreRes = await api<any>('/api/pbs/restore', {
         method: 'POST',
@@ -103,6 +154,8 @@ export function PbsTab({
       setNewVmid('');
     } catch (err: any) {
       toast(err.message, 'error');
+    } finally {
+      setRestoreBusy(false);
     }
   }
 
@@ -130,10 +183,10 @@ export function PbsTab({
         <Card>
           <CardHeader eyebrow="Snapshots" title="Verification status" />
           <div className="space-y-2 max-h-72 overflow-y-auto">
-            {snapshots.slice(0, 25).map((s: any, i: number) => {
+            {snapshots.slice(0, 25).map((s: any) => {
               const vState = String(s.verification?.state || s.verification || 'unverified');
               return (
-                <div key={i} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
+                <div key={snapshotId(s)} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
                   <div className="min-w-0">
                     <div className="font-mono text-[var(--text)] truncate">{s.backupType}/{s.backupId}</div>
                     <div className="text-[var(--text-soft)]">{s.store} · {formatDateTime(s.backupTime)}</div>
@@ -170,14 +223,15 @@ export function PbsTab({
 
       <Card>
         <CardHeader eyebrow="Guarded Recovery" title="Restore PBS snapshot to a new guest ID" />
-        <form onSubmit={submitPbsRestore} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+        <form onSubmit={submitPbsRestore} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
           <Field label="Snapshot" className="lg:col-span-2">
             <select className="nexus-input" value={snapKey} onChange={(e) => setSnapKey(e.target.value)} required>
               <option value="">Select PBS snapshot</option>
-              {snapshots.map((s: any, i: number) => {
+              {snapshots.map((s: any) => {
                 const vState = String(s.verification?.state || s.verification || 'unverified');
+                const id = snapshotId(s);
                 return (
-                  <option key={i} value={String(i)}>
+                  <option key={id} value={id}>
                     {s.store}: {s.backupType}/{s.backupId} ({vState})
                   </option>
                 );
@@ -192,13 +246,15 @@ export function PbsTab({
           <Field label="New ID">
             <input className="nexus-input tabular-nums" type="number" min={100} placeholder="300" value={newVmid} onChange={(e) => setNewVmid(e.target.value)} required />
           </Field>
-          <Button type="submit" variant="primary">Restore</Button>
-          <Field label="Target storage (optional)" className="lg:col-span-2">
+          <Field label="Target storage (optional)" className="lg:col-span-3">
             <select className="nexus-input" value={targetStorage} onChange={(e) => setTargetStorage(e.target.value)}>
               <option value="">Use Proxmox default</option>
-              {storages.map((s) => <option key={s.storage} value={s.storage}>{s.storage}</option>)}
+              {targetStorages.map((s) => <option key={s.storage} value={s.storage}>{s.storage}</option>)}
             </select>
           </Field>
+          <Button type="submit" variant="primary" disabled={!selectedSnap || !nodes.length || restoreBusy}>
+            {restoreBusy ? 'Restoring…' : 'Restore'}
+          </Button>
         </form>
       </Card>
 
@@ -211,11 +267,21 @@ export function PbsTab({
         />
       )}
 
-      <Drawer open={Boolean(taskLog)} onClose={() => setTaskLog(null)} eyebrow="PBS Task Log" title={taskLog?.title || ''}>
+      <Drawer
+        open={Boolean(taskLog)}
+        onClose={() => {
+          taskTokenRef.current += 1;
+          setTaskLog(null);
+        }}
+        eyebrow="PBS Task Log"
+        title={taskLog?.title || ''}
+      >
         <div className="space-y-3">
-          <Badge tone={taskLog?.status === 'OK' ? 'green' : 'amber'}>{taskLog?.status}</Badge>
-          <pre className="p-4 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 max-h-[65vh] overflow-auto whitespace-pre-wrap">
-            {taskLog?.lines.join('\n') || 'No log output.'}
+          <Badge tone={taskLog?.status === 'OK' ? 'green' : taskLog?.status === 'loading' ? 'cyan' : taskLog?.status === 'error' ? 'red' : 'amber'}>
+            {taskLog?.loading ? 'Loading…' : taskLog?.status}
+          </Badge>
+          <pre className="dark-surface p-4 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 max-h-[65vh] overflow-auto whitespace-pre-wrap">
+            {taskLog?.loading ? 'Loading task log…' : taskLog?.lines.join('\n') || 'No log output.'}
           </pre>
         </div>
       </Drawer>

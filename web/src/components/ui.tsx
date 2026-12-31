@@ -22,7 +22,7 @@ export function Button({
     amber:
       'bg-amber-400/15 text-amber-300 font-semibold hover:bg-amber-400/25 border border-amber-400/35',
     ghost:
-      'bg-transparent text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/5 border border-transparent',
+      'bg-transparent text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-slate-500/10 border border-transparent',
   };
   const sizes = {
     sm: 'min-h-[34px] px-3 py-1.5 text-xs rounded-lg gap-1.5',
@@ -95,7 +95,7 @@ export function CardHeader({
   className?: string;
 }) {
   return (
-    <div className={cn('flex items-start justify-between gap-4 mb-4', className)}>
+    <div className={cn('flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-4 mb-4', className)}>
       <div className="min-w-0">
         {eyebrow && (
           <div className="font-mono text-[11px] font-medium uppercase tracking-[0.12em] text-cyan-400/90 mb-1">
@@ -105,7 +105,7 @@ export function CardHeader({
         <h3 className="text-base font-semibold tracking-tight text-[var(--text)]">{title}</h3>
         {description && <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">{description}</p>}
       </div>
-      {action && <div className="shrink-0 flex items-center gap-2">{action}</div>}
+      {action && <div className="flex flex-wrap items-center gap-2 sm:shrink-0">{action}</div>}
     </div>
   );
 }
@@ -150,7 +150,7 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center text-center py-8 px-4 rounded-xl border border-dashed border-[var(--border-strong)] bg-white/[0.015]">
+    <div className="flex flex-col items-center justify-center text-center py-8 px-4 rounded-xl border border-dashed border-[var(--border-strong)] bg-slate-500/[0.04]">
       {icon && <div className="text-[var(--text-soft)] mb-2.5">{icon}</div>}
       <p className="text-sm font-medium text-[var(--text)]">{title}</p>
       {description && <p className="text-xs text-[var(--text-muted)] mt-1 max-w-md leading-relaxed">{description}</p>}
@@ -186,7 +186,7 @@ export function SubTabs<T extends string>({
               'shrink-0 inline-flex items-center gap-2 min-h-[38px] px-4 rounded-lg text-sm font-medium transition-all cursor-pointer whitespace-nowrap',
               active
                 ? 'bg-cyan-400 text-slate-950 font-semibold shadow-[0_4px_14px_rgba(34,211,238,0.22)]'
-                : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/5'
+                : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-slate-500/10'
             )}
           >
             {tab.label}
@@ -194,7 +194,7 @@ export function SubTabs<T extends string>({
               <span
                 className={cn(
                   'text-[11px] font-mono px-1.5 py-0.5 rounded-full',
-                  active ? 'bg-slate-950/15 text-slate-950' : 'bg-white/8 text-[var(--text-muted)]'
+                  active ? 'bg-slate-950/15 text-slate-950' : 'bg-slate-500/15 text-[var(--text-muted)]'
                 )}
               >
                 {tab.badge}
@@ -250,11 +250,18 @@ export function Drawer({
 }) {
   useEffect(() => {
     if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !document.querySelector('[data-confirm-dialog="true"]')) {
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -317,7 +324,7 @@ export function ConfirmDialog({
   const tone = options.tone || 'danger';
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
+    <div data-confirm-dialog="true" className="fixed inset-0 z-[70] flex items-center justify-center p-4">
       <div className="fixed inset-0 bg-black/70 backdrop-blur-sm" onClick={() => onClose(needsMatch ? null : false)} />
       <div
         role="dialog"
@@ -388,11 +395,11 @@ export function ToastStack({
         <div
           key={t.id}
           className={cn(
-            'pointer-events-auto flex items-start gap-2.5 px-3.5 py-3 rounded-xl border shadow-xl backdrop-blur-md animate-in text-sm',
+            'dark-surface pointer-events-auto flex items-start gap-2.5 px-3.5 py-3 rounded-xl border shadow-xl backdrop-blur-md animate-in text-sm',
             t.tone === 'error'
               ? 'bg-rose-950/90 border-rose-400/35 text-rose-100'
               : t.tone === 'info'
-              ? 'bg-[var(--panel-2)]/95 border-cyan-400/30 text-[var(--text)]'
+              ? 'bg-slate-900/95 border-cyan-400/30 text-slate-100'
               : 'bg-emerald-950/90 border-emerald-400/30 text-emerald-100'
           )}
         >

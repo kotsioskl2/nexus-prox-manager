@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,8 +22,9 @@ const publicDir = path.resolve(__dirname, '../public');
 const webDistDir = path.resolve(__dirname, '../web/dist');
 let appVersion = '0.0.0';
 let updateCheckCache = null;
+let updateCheckInFlight = null;
 try { appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')).version || appVersion; } catch { /* ignore */ }
-const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' };
+const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
 const MAX_BODY_BYTES = 16 * 1024;
 const loginAttempts = new Map();
 const guestConsoleSessions = new Map();
@@ -41,8 +42,13 @@ function pruneLoginAttempts(now = Date.now()) {
   // Bound memory use even if requests arrive from many distinct source addresses.
   while (loginAttempts.size > 10_000) loginAttempts.delete(loginAttempts.keys().next().value);
 }
-function loginBlocked(req) { pruneLoginAttempts(); const entry = loginAttempts.get(loginKey(req)); if (!entry) return false; return entry.count >= LOGIN_MAX_ATTEMPTS; }
+function loginBlocked(req) { pruneLoginAttempts(); const entry = loginAttempts.get(loginKey(req)); if (!entry || entry.count < LOGIN_MAX_ATTEMPTS) return 0; return Math.max(1, Math.ceil((entry.until - Date.now()) / 1000)); }
 function recordLoginFailure(req) { pruneLoginAttempts(); const key = loginKey(req); const entry = loginAttempts.get(key); if (!entry || entry.until <= Date.now()) loginAttempts.set(key, { count: 1, until: Date.now() + LOGIN_WINDOW_MS }); else entry.count++; }
+function safeTextEqual(a, b) {
+  const aa = Buffer.from(String(a ?? ''));
+  const bb = Buffer.from(String(b ?? ''));
+  return aa.length === bb.length && timingSafeEqual(aa, bb);
+}
 function purgeGuestConsoleSessions() {
   const now = Date.now();
   for (const [id, session] of guestConsoleSessions) if (session.expiresAt <= now) guestConsoleSessions.delete(id);
@@ -56,19 +62,42 @@ function sendJson(res, status, value, headers = {}) {
 
 function readJson(req) {
   return new Promise((resolve, reject) => {
-    let raw = '';
+    const chunks = [];
+    let size = 0;
+    let settled = false;
     req.on('data', chunk => {
-      raw += chunk;
-      if (Buffer.byteLength(raw) > MAX_BODY_BYTES) {
-        reject(new Error('Request body is too large.'));
-        req.destroy();
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
+      if (size > MAX_BODY_BYTES) {
+        settled = true;
+        const err = new Error('Request body is too large.');
+        err.statusCode = 413;
+        req.resume();
+        return reject(err);
       }
+      chunks.push(buf);
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      const raw = Buffer.concat(chunks).toString('utf8');
       if (!raw) return resolve({});
-      try { resolve(JSON.parse(raw)); } catch { reject(new Error('Invalid JSON body.')); }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return reject(new Error('JSON body must be an object.'));
+        }
+        resolve(parsed);
+      } catch {
+        reject(new Error('Invalid JSON body.'));
+      }
     });
-    req.on('error', reject);
+    req.on('error', err => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
@@ -84,7 +113,16 @@ function sameOrigin(req) {
 function resolveSafeFile(baseDir, requested) {
   const file = path.resolve(baseDir, requested);
   if (!file.startsWith(`${baseDir}${path.sep}`) && file !== path.join(baseDir, 'index.html')) return null;
-  return file;
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile()) return null;
+    const realBase = fs.realpathSync(baseDir);
+    const realFile = fs.realpathSync(file);
+    if (!realFile.startsWith(`${realBase}${path.sep}`) && realFile !== path.join(realBase, 'index.html')) return null;
+    return realFile;
+  } catch {
+    return null;
+  }
 }
 function serveStatic(req, res, pathname) {
   let decoded;
@@ -93,22 +131,30 @@ function serveStatic(req, res, pathname) {
   const requested = pathname === '/' ? 'index.html' : decoded;
   const hasWebDist = fs.existsSync(path.join(webDistDir, 'index.html'));
   let file = hasWebDist ? resolveSafeFile(webDistDir, requested) : null;
-  if (!file || !fs.existsSync(file)) {
+  const servedFromWebDist = Boolean(file);
+  if (!file) {
     file = resolveSafeFile(publicDir, requested);
   }
   if (!file) {
-    res.writeHead(403); return res.end('Forbidden');
+    res.writeHead(404); return res.end('Not found');
   }
-  const cacheHeader = requested.startsWith('assets/') && hasWebDist ? 'public, max-age=31536000, immutable' : 'no-cache';
+  const cacheHeader = servedFromWebDist && requested.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache';
+  const headers = { 'Content-Type': mimeTypes[path.extname(file).toLowerCase()] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', 'Content-Security-Policy': "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'", 'Cache-Control': cacheHeader };
+  if (req.method === 'HEAD') {
+    res.writeHead(200, headers);
+    return res.end();
+  }
   fs.readFile(file, (error, data) => {
     if (error) { res.writeHead(404); return res.end('Not found'); }
-    res.writeHead(200, { 'Content-Type': mimeTypes[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'", 'Cache-Control': cacheHeader });
+    res.writeHead(200, headers);
     res.end(data);
   });
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  let url;
+  try { url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`); }
+  catch { return sendJson(res, 400, { error: 'Invalid request URL or Host header.' }); }
   const pathname = url.pathname;
 
   if (pathname === '/api/health' && req.method === 'GET') {
@@ -116,18 +162,21 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname === '/api/auth/login' && req.method === 'POST') {
-    if (loginBlocked(req)) return sendJson(res, 429, { error: 'Too many sign-in attempts. Try again in 10 minutes.' }, { 'Retry-After': '600' });
+    const retryAfter = loginBlocked(req);
+    if (retryAfter) return sendJson(res, 429, { error: `Too many sign-in attempts. Try again in ${Math.ceil(retryAfter / 60)} minute(s).` }, { 'Retry-After': String(retryAfter) });
     if (config.demo) return sendJson(res, 200, { ok: true, demo: true });
     if (!sameOrigin(req)) return sendJson(res, 403, { error: 'A valid same-origin Origin header is required.' });
     try {
       const body = await readJson(req);
-      if (body.username !== config.authUser || typeof body.password !== 'string' || !verifyPassword(body.password)) {
+      const userOk = safeTextEqual(body.username, config.authUser);
+      const passOk = verifyPassword(typeof body.password === 'string' ? body.password : '');
+      if (!userOk || !passOk) {
         recordLoginFailure(req);
         return sendJson(res, 401, { error: 'Incorrect username or password.' });
       }
       loginAttempts.delete(loginKey(req));
       return sendJson(res, 200, { ok: true }, { 'Set-Cookie': createSession() });
-    } catch (error) { return sendJson(res, 400, { error: error.message }); }
+    } catch (error) { return sendJson(res, error.statusCode || 400, { error: error.message }); }
   }
 
   if (pathname === '/api/auth/logout' && req.method === 'POST') {
@@ -160,6 +209,7 @@ const server = http.createServer(async (req, res) => {
         webhookFormat: config.webhookUrl ? detectWebhookFormat(config.webhookUrl, config.webhookFormat) : config.webhookFormat,
         alertCpuThreshold: config.alertCpuThreshold,
         alertMemoryThreshold: config.alertMemoryThreshold,
+        alertStorageThreshold: config.alertStorageThreshold,
       });
     }
 
@@ -348,31 +398,44 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/update-check' && req.method === 'GET') {
       const now = Date.now();
       const repoUrl = 'https://github.com/kotsioskl2/nexus-prox-manager';
-      const updateCommand = "pct exec 101 -- bash -c 'curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash'";
-      if (!updateCheckCache || now - updateCheckCache.checkedAt > 15 * 60 * 1000) {
-        let latestVersion = appVersion;
-        let reachable = false;
-        try {
-          const resp = await fetch('https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/package.json', { signal: AbortSignal.timeout(4000) });
-          if (resp.ok) {
-            const remotePkg = await resp.json();
-            if (typeof remotePkg?.version === 'string' && /^\d+\.\d+\.\d+/.test(remotePkg.version)) {
-              latestVersion = remotePkg.version;
-              reachable = true;
-            }
-          }
-        } catch { /* offline or private repo */ }
-        const isNewer = (latest, current) => {
-          const a = String(latest).split(/[.-]/).slice(0, 3).map(Number);
-          const b = String(current).split(/[.-]/).slice(0, 3).map(Number);
-          for (let i = 0; i < 3; i += 1) {
-            if ((a[i] || 0) > (b[i] || 0)) return true;
-            if ((a[i] || 0) < (b[i] || 0)) return false;
-          }
-          return false;
-        };
-        const updateAvailable = reachable && isNewer(latestVersion, appVersion);
-        updateCheckCache = { checkedAt: now, currentVersion: appVersion, latestVersion, reachable, updateAvailable, repoUrl, updateCommand };
+      const updateCommand = "pct exec <CT_ID> -- bash -c 'curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash'";
+      const ttlMs = updateCheckCache?.reachable ? 15 * 60 * 1000 : 60 * 1000;
+      if (!updateCheckCache || now - updateCheckCache.checkedAt > ttlMs) {
+        if (!updateCheckInFlight) {
+          updateCheckInFlight = (async () => {
+            let latestVersion = appVersion;
+            let reachable = false;
+            try {
+              const resp = await fetch('https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/package.json', { signal: AbortSignal.timeout(4000) });
+              if (resp.ok) {
+                const remotePkg = await resp.json();
+                if (typeof remotePkg?.version === 'string' && /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.test(remotePkg.version)) {
+                  latestVersion = remotePkg.version;
+                  reachable = true;
+                }
+              }
+            } catch { /* offline or private repo */ }
+            const parseSemver = (v) => {
+              const m = String(v).match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+              return m ? { maj: Number(m[1]), min: Number(m[2]), pat: Number(m[3]), pre: m[4] || '' } : null;
+            };
+            const isNewer = (latest, current) => {
+              const a = parseSemver(latest);
+              const b = parseSemver(current);
+              if (!a || !b) return false;
+              for (const k of ['maj', 'min', 'pat']) {
+                if (a[k] > b[k]) return true;
+                if (a[k] < b[k]) return false;
+              }
+              if (b.pre && !a.pre) return true;
+              return false;
+            };
+            const updateAvailable = reachable && isNewer(latestVersion, appVersion);
+            updateCheckCache = { checkedAt: Date.now(), currentVersion: appVersion, latestVersion, reachable, updateAvailable, repoUrl, updateCommand };
+            return updateCheckCache;
+          })().finally(() => { updateCheckInFlight = null; });
+        }
+        await updateCheckInFlight;
       }
       return sendJson(res, 200, updateCheckCache);
     }
@@ -618,7 +681,7 @@ const server = http.createServer(async (req, res) => {
         } else {
           result = await updateDockerContainerConfiguration({ ...body, id });
         }
-        recordAudit({ action: 'docker.configuration.update', target: result.name || id, outcome: config.demo ? 'simulated' : 'accepted', detail: `Memory ${body.memoryLimitMb} MB; CPU ${body.cpuLimit} cores; restart ${body.restartPolicy}` });
+        recordAudit({ action: 'docker.configuration.update', target: result.name || id, outcome: config.demo ? 'simulated' : 'accepted', detail: `Memory ${validated.memoryLimitMb} MB; CPU ${validated.cpuLimit} cores; restart ${validated.restartPolicy}` });
         return sendJson(res, 200, result);
       } catch (error) {
         recordAudit({ action: 'docker.configuration.update', target: id, outcome: 'rejected', detail: error.message });
@@ -752,7 +815,7 @@ const server = http.createServer(async (req, res) => {
     const nodeInventoryMatch = pathname.match(/^\/api\/nodes\/([a-zA-Z0-9._-]+)\/inventory$/);
     if (nodeInventoryMatch && req.method === 'GET') {
       try {
-        if (config.demo) return sendJson(res, 200, { node: nodeInventoryMatch[1], storage: [{ storage: 'local-lvm', content: 'images,rootdir', active: 1, type: 'lvmthin' }, { storage: 'local', content: 'backup,iso,vztmpl', active: 1, type: 'dir' }], network: [{ iface: 'vmbr0', type: 'bridge', active: true, autostart: true, method: 'static', address: '192.168.1.20/24', gateway: '192.168.1.1', bridgePorts: ['enp1s0'], vlanAware: true, vlanIds: '2-4094', mtu: 1500, comments: 'LAN bridge' }, { iface: 'enp1s0', type: 'eth', active: true, autostart: true, method: 'manual', mtu: 1500 }], services: [{ name: 'pveproxy', state: 'running' }, { name: 'pvedaemon', state: 'running' }, { name: 'pvestatd', state: 'running' }], disks: [{ dev: '/dev/nvme0n1', model: 'Samsung SSD 240 GB', size: 240057409536, type: 'ssd', health: 'unknown' }], rrd: [], errors: {}, demo: true });
+        if (config.demo) return sendJson(res, 200, { node: nodeInventoryMatch[1], storage: [{ storage: 'local-lvm', content: 'images,rootdir', active: 1, type: 'lvmthin' }, { storage: 'local', content: 'backup,iso,vztmpl', active: 1, type: 'dir' }], network: [{ iface: 'vmbr0', type: 'bridge', active: true, autostart: true, method: 'static', address: '192.168.1.20/24', gateway: '192.168.1.1', bridgePorts: ['enp1s0'], vlanAware: true, vlanIds: '2-4094', mtu: 1500, comments: 'LAN bridge' }, { iface: 'enp1s0', type: 'eth', active: true, autostart: true, method: 'manual', mtu: 1500 }], services: [{ name: 'pveproxy', state: 'running' }, { name: 'pvedaemon', state: 'running' }, { name: 'pvestatd', state: 'running' }], disks: [{ dev: '/dev/nvme0n1', devpath: '/dev/nvme0n1', model: 'Samsung SSD 240 GB', size: 240057409536, type: 'ssd', health: 'unknown' }], rrd: [], errors: {}, demo: true });
         return sendJson(res, 200, await getNodeInventory(nodeInventoryMatch[1]));
       } catch (error) { return sendJson(res, 400, { error: error.message }); }
     }
@@ -1025,7 +1088,7 @@ async function automationTick() {
       await runDueMaintenanceReminders({
         now,
         notify: async event => {
-          await sendWebhook(config.webhookUrl, event);
+          await sendWebhook(config.webhookUrl, event, fetch, { format: config.webhookFormat, telegramChatId: config.telegramChatId });
           recordAudit({ action: 'automation.maintenance-window.reminder', target: `${event.node}/${event.windowId}`, outcome: 'sent', detail: event.label });
         },
       });
@@ -1046,7 +1109,7 @@ async function automationTick() {
           const total = Number(item.total ?? item.maxdisk ?? 0);
           return { target: item.storage || 'unknown-storage', value: total > 0 ? used / total * 100 : 0, threshold: config.alertStorageThreshold };
         }).filter(item => item.target !== 'unknown-storage');
-        await evaluateThresholdAlerts({ node: node.node, cpu, memoryPercent, storageMetrics, cpuThreshold: config.alertCpuThreshold, memoryThreshold: config.alertMemoryThreshold, storageThreshold: config.alertStorageThreshold, webhookUrl: config.webhookUrl });
+        await evaluateThresholdAlerts({ node: node.node, cpu, memoryPercent, storageMetrics, cpuThreshold: config.alertCpuThreshold, memoryThreshold: config.alertMemoryThreshold, storageThreshold: config.alertStorageThreshold, webhookUrl: config.webhookUrl, send: (url, ev) => sendWebhook(url, ev, fetch, { format: config.webhookFormat, telegramChatId: config.telegramChatId }) });
       }
     }
   } catch (error) { console.warn(`NEXUS automation tick: ${error.message}`); }
@@ -1054,6 +1117,7 @@ async function automationTick() {
 }
 
 server.on('upgrade', (req, socket, head) => {
+  socket.once('error', () => {});
   let url;
   try { url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`); }
   catch {
@@ -1103,7 +1167,7 @@ server.on('upgrade', (req, socket, head) => {
     socket.end('HTTP/1.1 410 Gone\r\nConnection: close\r\n\r\n');
     return;
   }
-  if (pendingGuestConsoles.size + guestConsoleSessions.size + activeGuestConsoles.size + activeGuestVncs.size >= GUEST_CONSOLE_SESSION_LIMIT || [...activeGuestConsoles.values(), ...activeGuestVncs.values()].includes(session.target)) {
+  if (activeGuestConsoles.size + activeGuestVncs.size >= GUEST_CONSOLE_SESSION_LIMIT || [...activeGuestConsoles.values(), ...activeGuestVncs.values()].includes(session.target)) {
     socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
     return;
   }
@@ -1138,6 +1202,7 @@ automationTimer.unref();
 function shutdown() {
   clearInterval(automationTimer);
   server.close(() => process.exit(0));
+  server.closeAllConnections?.();
   setTimeout(() => process.exit(1), 5000).unref();
 }
 process.on('SIGINT', shutdown);

@@ -88,6 +88,7 @@ export function normaliseContainer(item) {
   const names = (item.Names || []).map(name => name.replace(/^\//, ''));
   const labels = item.Labels || {};
   const ports = (item.Ports || []).map(port => ({ privatePort: port.PrivatePort, publicPort: port.PublicPort || null, type: port.Type, ip: port.IP || null }));
+  const healthMatch = String(item.Status || '').match(/\((healthy|unhealthy|starting)\)/i);
   return {
     id: item.Id,
     shortId: String(item.Id || '').slice(0, 12),
@@ -101,7 +102,7 @@ export function normaliseContainer(item) {
     ports,
     composeProject: labels['com.docker.compose.project'] || null,
     composeService: labels['com.docker.compose.service'] || null,
-    health: labels['com.docker.compose.health'] || null,
+    health: healthMatch ? healthMatch[1].toLowerCase() : null,
   };
 }
 
@@ -133,7 +134,7 @@ export async function listDockerImages() {
     size: Number(item.Size) || 0,
     virtualSize: Number(item.VirtualSize) || 0,
     created: Number(item.Created) || 0,
-    containers: Number(item.Containers) || 0,
+    containers: (item.Containers === null || item.Containers === undefined || item.Containers === '') ? null : (Number.isFinite(Number(item.Containers)) ? Number(item.Containers) : null),
   })).sort((a, b) => (b.created || 0) - (a.created || 0));
 }
 
@@ -144,11 +145,12 @@ function canonicalRepository(reference) {
   const colon = value.lastIndexOf(':');
   const repository = colon > slash ? value.slice(0, colon) : value;
   const parts = repository.split('/');
+  if (parts.some(part => part === '.' || part === '..')) throw new Error('Invalid image repository.');
   const first = parts[0];
   const hasRegistry = parts.length > 1 && (first.includes('.') || first.includes(':') || first === 'localhost');
   let registry = hasRegistry ? first.toLowerCase() : 'docker.io';
   let nameParts = hasRegistry ? parts.slice(1) : parts;
-  if (!nameParts.length || nameParts.some(part => !part)) throw new Error('Invalid image repository.');
+  if (!nameParts.length || nameParts.some(part => !part || part === '.' || part === '..')) throw new Error('Invalid image repository.');
   if (registry === 'index.docker.io') registry = 'docker.io';
   if (registry === 'docker.io' && nameParts.length === 1) nameParts = ['library', ...nameParts];
   return `${registry}/${nameParts.join('/')}`;
@@ -160,7 +162,7 @@ function canonicalTag(reference) {
   const slash = value.lastIndexOf('/');
   const colon = value.lastIndexOf(':');
   const tag = colon > slash ? value.slice(colon + 1) : 'latest';
-  if (!tag || tag.length > 128) throw new Error('Invalid image tag.');
+  if (!tag || tag.length > 128 || tag === '.' || tag === '..') throw new Error('Invalid image tag.');
   return `${canonicalRepository(value)}:${tag}`;
 }
 
@@ -200,7 +202,11 @@ export async function listDockerImageUpdates({ maxImages = 40 } = {}) {
         const repository = canonicalRepository(reference);
         const localDigests = image.digests
           .map(value => String(value).split('@'))
-          .filter(parts => parts.length === 2 && canonicalRepository(parts[0]) === repository)
+          .filter(parts => {
+            if (parts.length !== 2) return false;
+            try { return canonicalRepository(parts[0]) === repository; }
+            catch { return false; }
+          })
           .map(parts => parts[1]);
         candidates.push({ reference, repository, localDigests });
       } catch {
@@ -367,6 +373,11 @@ export async function updateDockerContainerConfiguration({ id, memoryLimitMb, cp
   const name = String(current.Name || '').replace(/^\//, '');
   if (!name || confirmation !== `UPDATE ${name}`) throw new Error(`Type UPDATE ${name || 'the container name'} to confirm this configuration change.`);
   const update = validateDockerContainerConfiguration({ memoryLimitMb, cpuLimit, restartPolicy, maxRestartRetries });
+  const currentMemorySwap = Number(current.HostConfig?.MemorySwap);
+  if (currentMemorySwap > 0 && update.Memory > currentMemorySwap) {
+    const swapMb = Math.round(currentMemorySwap / (1024 * 1024));
+    throw new Error(`New memory limit (${memoryLimitMb} MB) exceeds the container's current MemorySwap limit (${swapMb} MB). Raise MemorySwap or set it to unlimited (-1) in Docker before increasing the memory limit.`);
+  }
   const result = await requestDocker(`/containers/${safeId}/update`, { method: 'POST', body: update, timeoutMs: 15000 });
   return { accepted: true, id: current.Id, name, configuration: update, warnings: Array.isArray(result?.Warnings) ? result.Warnings.slice(0, 10).map(value => String(value).slice(0, 300)) : [] };
 }

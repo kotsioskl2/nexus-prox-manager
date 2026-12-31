@@ -12,3 +12,13 @@ dist/
 *.pem
 *.crt
 *.key
+*.p12
+*.pfx
+*.jks
+*.bak
+*.tmp
+*.swp
+*.tar.gz
+*.zip
+*.tgz
+docker-compose.local.yml

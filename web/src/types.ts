@@ -77,6 +77,8 @@ export interface ProxmoxResource {
   maxmem?: number;
   disk?: number;
   maxdisk?: number;
+  used?: number;
+  total?: number;
   uptime?: number;
   netin?: number;
   netout?: number;
@@ -121,7 +123,7 @@ export interface DiagnosticsCheck {
 }
 
 export interface DiagnosticsResponse {
-  mode: string;
+  mode?: string;
   summary: { total: number; passed: number; warnings: number; errors: number };
   checks: DiagnosticsCheck[];
 }
@@ -145,17 +147,20 @@ export interface AutomationPolicy {
   id: string;
   label?: string;
   node: string;
-  type: 'qemu' | 'lxc';
+  type?: 'qemu' | 'lxc';
   vmid: number;
   storage: string;
   mode: string;
   time: string;
   days: number[];
   enabled: boolean;
-  lastRunKey?: string;
+  allowStopMode?: boolean;
+  lastRunKey?: string | null;
+  lastResult?: string | null;
+  lastTask?: string | null;
   lastOutcome?: string;
   lastMessage?: string;
-  lastRunAt?: string;
+  lastRunAt?: string | null;
 }
 
 export interface MaintenanceWindow {
@@ -189,8 +194,16 @@ export interface AutomationResponse {
   policies: AutomationPolicy[];
   maintenanceWindows: MaintenanceWindow[];
   alerts: ThresholdAlert[];
-  metrics: { time: string; cpuPercent: number; memoryPercent: number }[];
-  webhookConfigured: boolean;
+  metrics: {
+    at: string;
+    node?: string;
+    cpu?: number;
+    memoryPercent?: number;
+    memoryUsed?: number;
+    memoryTotal?: number;
+    uptime?: number;
+  }[];
+  webhookConfigured?: boolean;
   webhookFormat?: string;
   thresholds?: { cpu?: number; memory?: number; storage?: number };
 }
@@ -207,10 +220,12 @@ export interface Bookmark {
 }
 
 export interface AuditEvent {
-  time: string;
+  at: string;
+  time?: string;
+  actor?: string;
   action: string;
-  target: string;
-  outcome: string;
+  target?: string;
+  outcome?: string;
   detail?: string;
 }
 
@@ -240,6 +255,7 @@ export interface DockerStatus {
 export interface ComposeProject {
   name: string;
   path?: string;
+  fileName?: string;
   composeFile?: string;
   services?: { name?: string; service?: string; state?: string; health?: string; exitCode?: number; ports?: string[] }[];
   runningCount?: number;

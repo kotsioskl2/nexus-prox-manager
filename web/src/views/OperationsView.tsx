@@ -43,27 +43,87 @@ export function OperationsView({
   const primaryNode = nodes[0] || '';
 
   const [audit, setAudit] = useState<AuditEvent[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState('');
   const [inventory, setInventory] = useState<any>(null);
   const [cluster, setCluster] = useState<any>(null);
   const [firewall, setFirewall] = useState<any>(null);
   const [sdn, setSdn] = useState<any>(null);
   const [maintenance, setMaintenance] = useState<any>(null);
+  const [systemLoading, setSystemLoading] = useState(false);
+  const [systemError, setSystemError] = useState('');
   const [pbs, setPbs] = useState<any>(null);
+  const [pbsLoading, setPbsLoading] = useState(false);
+  const [pbsError, setPbsError] = useState('');
 
   useEffect(() => {
+    let cancelled = false;
     if (tab === 'audit') {
-      api<any>('/api/audit').then((r) => setAudit(r.events || r.items || [])).catch(() => {});
+      setAuditLoading(true);
+      setAuditError('');
+      api<any>('/api/audit')
+        .then((r) => {
+          if (!cancelled) setAudit(r.events || r.items || []);
+        })
+        .catch((err) => {
+          if (!cancelled) setAuditError(err.message || 'Unable to load audit log.');
+        })
+        .finally(() => {
+          if (!cancelled) setAuditLoading(false);
+        });
     }
     if (tab === 'system' && primaryNode) {
-      api(`/api/nodes/${encodeURIComponent(primaryNode)}/inventory`).then(setInventory).catch(() => {});
-      api('/api/cluster/health').then(setCluster).catch(() => {});
-      api(`/api/nodes/${encodeURIComponent(primaryNode)}/firewall`).then(setFirewall).catch(() => {});
-      api(`/api/nodes/${encodeURIComponent(primaryNode)}/sdn`).then(setSdn).catch(() => {});
-      api(`/api/nodes/${encodeURIComponent(primaryNode)}/maintenance`).then(setMaintenance).catch(() => {});
+      setSystemLoading(true);
+      setSystemError('');
+      const nodeEnc = encodeURIComponent(primaryNode);
+      Promise.allSettled([
+        api(`/api/nodes/${nodeEnc}/inventory`),
+        api('/api/cluster/health'),
+        api(`/api/nodes/${nodeEnc}/firewall`),
+        api(`/api/nodes/${nodeEnc}/sdn`),
+        api(`/api/nodes/${nodeEnc}/maintenance`),
+      ])
+        .then(([invR, clR, fwR, sdnR, maintR]) => {
+          if (cancelled) return;
+          setInventory(invR.status === 'fulfilled' ? invR.value : null);
+          setCluster(clR.status === 'fulfilled' ? clR.value : null);
+          setFirewall(fwR.status === 'fulfilled' ? fwR.value : null);
+          setSdn(sdnR.status === 'fulfilled' ? sdnR.value : null);
+          setMaintenance(maintR.status === 'fulfilled' ? maintR.value : null);
+          if (
+            invR.status === 'rejected' &&
+            clR.status === 'rejected' &&
+            fwR.status === 'rejected' &&
+            sdnR.status === 'rejected' &&
+            maintR.status === 'rejected'
+          ) {
+            setSystemError(clR.reason?.message || 'Unable to load system diagnostics.');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setSystemLoading(false);
+        });
     }
     if (tab === 'pbs') {
-      api('/api/pbs').then(setPbs).catch(() => {});
+      setPbsLoading(true);
+      setPbsError('');
+      api('/api/pbs')
+        .then((res) => {
+          if (!cancelled) setPbs(res);
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setPbs(null);
+            setPbsError(err.message || 'Unable to load PBS status.');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setPbsLoading(false);
+        });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [tab, primaryNode]);
 
   const activeAlerts = (automation?.alerts || []).filter((a: any) => !a.resolvedAt && !a.acknowledgedAt);
@@ -130,12 +190,16 @@ export function OperationsView({
           firewall={firewall}
           sdn={sdn}
           maintenance={maintenance}
+          loading={systemLoading}
+          error={systemError}
         />
       )}
 
       {tab === 'pbs' && (
         <PbsTab
           pbs={pbs}
+          loading={pbsLoading}
+          error={pbsError}
           nodes={nodes}
           storages={storages}
           toast={toast}
@@ -145,12 +209,19 @@ export function OperationsView({
 
       {tab === 'audit' && (
         <Card className="p-0 overflow-hidden">
-          {audit.length ? (
+          {auditLoading && !audit.length ? (
+            <div className="p-6 text-sm text-[var(--text-muted)] text-center">Loading audit log…</div>
+          ) : auditError ? (
+            <div className="p-6">
+              <EmptyState title="Unable to load audit log" description={auditError} />
+            </div>
+          ) : audit.length ? (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-[var(--border)] font-mono uppercase text-[var(--text-soft)] bg-white/[0.015]">
+                <thead className="border-b border-[var(--border)] font-mono uppercase text-[var(--text-soft)] bg-slate-500/[0.06]">
                   <tr>
                     <th className="px-5 py-3">Time</th>
+                    <th className="px-4 py-3">Actor</th>
                     <th className="px-4 py-3">Action</th>
                     <th className="px-4 py-3">Target</th>
                     <th className="px-5 py-3">Outcome</th>
@@ -158,13 +229,17 @@ export function OperationsView({
                 </thead>
                 <tbody className="divide-y divide-[var(--border)]">
                   {audit.slice(0, 80).map((e, i) => (
-                    <tr key={i}>
-                      <td className="px-5 py-3 text-[var(--text-soft)] whitespace-nowrap">{formatDateTime(e.time)}</td>
-                      <td className="px-4 py-3 font-mono text-[var(--text)]">{e.action}</td>
-                      <td className="px-4 py-3 font-mono text-[var(--text-muted)]">{e.target}</td>
+                    <tr key={`${e.at || e.time || i}-${e.action}-${i}`}>
+                      <td className="px-5 py-3 text-[var(--text-soft)] whitespace-nowrap">{formatDateTime(e.at || e.time)}</td>
+                      <td className="px-4 py-3 font-mono text-[var(--text-muted)] whitespace-nowrap">{e.actor || '—'}</td>
+                      <td className="px-4 py-3 font-mono text-[var(--text)]">
+                        <div>{e.action}</div>
+                        {e.detail && <div className="font-sans text-[11px] text-[var(--text-soft)] mt-0.5">{e.detail}</div>}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-[var(--text-muted)]">{e.target || '—'}</td>
                       <td className="px-5 py-3">
-                        <Badge tone={e.outcome === 'accepted' || e.outcome === 'simulated' || e.outcome === 'sent' ? 'green' : 'amber'}>
-                          {e.outcome}
+                        <Badge tone={e.outcome === 'accepted' || e.outcome === 'simulated' || e.outcome === 'sent' ? 'green' : e.outcome === 'rejected' || e.outcome === 'failed' ? 'red' : 'amber'}>
+                          {e.outcome || '—'}
                         </Badge>
                       </td>
                     </tr>

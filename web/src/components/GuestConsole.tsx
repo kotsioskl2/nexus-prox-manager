@@ -25,38 +25,50 @@ export function GuestTerminal({
   const wsRef = useRef<WebSocket | null>(null);
   const observerRef = useRef<ResizeObserver | null>(null);
   const heartbeatRef = useRef<number | null>(null);
+  const connectTokenRef = useRef(0);
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
   const [message, setMessage] = useState('');
   const [serial, setSerial] = useState(serialPorts[0] || '');
 
+  useEffect(() => {
+    setSerial((prev) => (prev && serialPorts.includes(prev) ? prev : serialPorts[0] || ''));
+  }, [serialPorts]);
+
   function disconnect() {
+    connectTokenRef.current += 1;
     if (heartbeatRef.current !== null) {
       window.clearInterval(heartbeatRef.current);
       heartbeatRef.current = null;
     }
     observerRef.current?.disconnect();
     observerRef.current = null;
-    try {
-      wsRef.current?.close();
-    } catch {
-      // ignore
-    }
+    const ws = wsRef.current;
     wsRef.current = null;
     try {
-      termRef.current?.dispose();
+      ws?.close();
     } catch {
       // ignore
     }
+    const term = termRef.current;
     termRef.current = null;
     fitRef.current = null;
+    try {
+      term?.dispose();
+    } catch {
+      // ignore
+    }
     setStatus('idle');
   }
 
-  useEffect(() => () => disconnect(), []);
+  useEffect(() => {
+    setMessage('');
+    return () => disconnect();
+  }, [node, type, vmid]);
 
   async function connect() {
     if (!running) return;
     disconnect();
+    const token = connectTokenRef.current;
     setStatus('connecting');
     setMessage('');
     try {
@@ -65,24 +77,16 @@ export function GuestTerminal({
         method: 'POST',
         body,
       });
+      if (token !== connectTokenRef.current) return;
       if (session.demo) {
-        setStatus('connected');
-        const term = new XTerm({
-          fontFamily: '"JetBrains Mono", ui-monospace, monospace',
-          fontSize: 13,
-          scrollback: 5000,
-          theme: { background: '#070a10', foreground: '#e2e8f0', cursor: '#22d3ee' },
-        });
-        const fit = new FitAddon();
-        term.loadAddon(fit);
-        if (containerRef.current) {
-          containerRef.current.innerHTML = '';
-          term.open(containerRef.current);
-          fit.fit();
-        }
-        term.writeln('\x1b[36mNEXUS demo terminal\x1b[0m — live shell requires APP_MODE=live and VM.Console.');
-        termRef.current = term;
-        fitRef.current = fit;
+        setMessage('Interactive guest terminals are unavailable in demo mode.');
+        setStatus('error');
+        return;
+      }
+      const mountEl = containerRef.current;
+      if (!mountEl) {
+        setMessage('Terminal container is unavailable.');
+        setStatus('error');
         return;
       }
 
@@ -106,11 +110,8 @@ export function GuestTerminal({
       termRef.current = term;
       fitRef.current = fit;
 
-      if (containerRef.current) {
-        containerRef.current.innerHTML = '';
-        term.open(containerRef.current);
-        fit.fit();
-      }
+      term.open(mountEl);
+      fit.fit();
 
       const sendResize = () => {
         if (ws.readyState !== WebSocket.OPEN) return;
@@ -133,10 +134,11 @@ export function GuestTerminal({
           // ignore
         }
       });
-      if (containerRef.current) obs.observe(containerRef.current);
+      obs.observe(mountEl);
       observerRef.current = obs;
 
       ws.onopen = () => {
+        if (token !== connectTokenRef.current || wsRef.current !== ws) return;
         setStatus('connected');
         try {
           fit.fit();
@@ -152,6 +154,7 @@ export function GuestTerminal({
         }, 30000);
       };
       ws.onmessage = (event) => {
+        if (token !== connectTokenRef.current || wsRef.current !== ws) return;
         const output =
           event.data instanceof ArrayBuffer
             ? decoder.decode(event.data, { stream: true })
@@ -161,10 +164,12 @@ export function GuestTerminal({
         if (output) term.write(output);
       };
       ws.onerror = () => {
+        if (token !== connectTokenRef.current || wsRef.current !== ws) return;
         setMessage('Terminal connection failed. Verify VM.Console permission and PVE package versions.');
         setStatus('error');
       };
       ws.onclose = () => {
+        if (token !== connectTokenRef.current || wsRef.current !== ws) return;
         if (heartbeatRef.current !== null) {
           window.clearInterval(heartbeatRef.current);
           heartbeatRef.current = null;
@@ -174,6 +179,7 @@ export function GuestTerminal({
         setStatus((prev) => (prev === 'error' ? 'error' : 'idle'));
       };
     } catch (err: any) {
+      if (token !== connectTokenRef.current) return;
       setMessage(err?.message || 'Unable to start guest terminal.');
       setStatus('error');
     }
@@ -223,7 +229,7 @@ export function GuestTerminal({
         </div>
       )}
       {type === 'qemu' && !serialPorts.length && (
-        <div className="text-xs px-3 py-2.5 rounded-xl border border-[var(--border-strong)] bg-white/[0.02] text-[var(--text-muted)]">
+        <div className="text-xs px-3 py-2.5 rounded-xl border border-[var(--border-strong)] bg-slate-500/[0.05] text-[var(--text-muted)]">
           No serial port detected on this VM. Use the Graphical Display (noVNC) option below or attach a serial socket in Proxmox.
         </div>
       )}
@@ -233,12 +239,10 @@ export function GuestTerminal({
         </div>
       )}
 
-      <div
-        ref={containerRef}
-        className="w-full h-[360px] rounded-xl border border-[var(--border-strong)] bg-[#070a10] overflow-hidden"
-      >
+      <div className="relative dark-surface w-full h-[360px] rounded-xl border border-[var(--border-strong)] bg-[#070a10] overflow-hidden">
+        <div ref={containerRef} className="w-full h-full" />
         {status === 'idle' && (
-          <div className="h-full flex flex-col items-center justify-center text-xs text-[var(--text-soft)] gap-2">
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-xs text-slate-400 gap-2">
             <Terminal className="w-6 h-6 opacity-50" />
             Click Connect to open a self-hosted offline xterm.js session.
           </div>
@@ -259,25 +263,31 @@ export function QemuVncConsole({
 }) {
   const screenRef = useRef<HTMLDivElement | null>(null);
   const rfbRef = useRef<any>(null);
+  const connectTokenRef = useRef(0);
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
   const [message, setMessage] = useState('');
 
   function disconnect() {
+    connectTokenRef.current += 1;
+    const rfb = rfbRef.current;
+    rfbRef.current = null;
     try {
-      rfbRef.current?.disconnect();
+      rfb?.disconnect();
     } catch {
       // ignore
     }
-    rfbRef.current = null;
-    if (screenRef.current) screenRef.current.innerHTML = '';
     setStatus('idle');
   }
 
-  useEffect(() => () => disconnect(), []);
+  useEffect(() => {
+    setMessage('');
+    return () => disconnect();
+  }, [node, vmid]);
 
   async function connect() {
     if (!running) return;
     disconnect();
+    const token = connectTokenRef.current;
     setStatus('connecting');
     setMessage('');
     try {
@@ -285,27 +295,49 @@ export function QemuVncConsole({
         method: 'POST',
         body: '{}',
       });
+      if (token !== connectTokenRef.current) return;
       if (session.demo) {
         setStatus('error');
-        setMessage('Graphical VM console is simulated only in live mode.');
+        setMessage('Graphical VM console is unavailable in demo mode.');
         return;
       }
       const { default: RFB } = await import('@novnc/novnc');
+      if (token !== connectTokenRef.current) return;
+      const mountEl = screenRef.current;
+      if (!mountEl) {
+        setStatus('error');
+        setMessage('Display container is unavailable.');
+        return;
+      }
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const rfb = new RFB(screenRef.current, `${proto}//${window.location.host}${session.wsPath}`, {
+      const rfb = new RFB(mountEl, `${proto}//${window.location.host}${session.wsPath}`, {
         credentials: { password: session.password },
       });
+      rfbRef.current = rfb;
       rfb.scaleViewport = true;
       rfb.resizeSession = true;
       rfb.showDotCursor = true;
-      rfb.addEventListener('connect', () => setStatus('connected'));
-      rfb.addEventListener('disconnect', () => setStatus('idle'));
+      rfb.addEventListener('connect', () => {
+        if (token !== connectTokenRef.current || rfbRef.current !== rfb) return;
+        setStatus('connected');
+      });
+      rfb.addEventListener('disconnect', () => {
+        if (token !== connectTokenRef.current || rfbRef.current !== rfb) return;
+        rfbRef.current = null;
+        setStatus((prev) => (prev === 'error' ? 'error' : 'idle'));
+      });
       rfb.addEventListener('credentialsrequired', () => {
+        if (token !== connectTokenRef.current || rfbRef.current !== rfb) return;
         setMessage('Proxmox requested console credentials again.');
         setStatus('error');
       });
-      rfbRef.current = rfb;
+      rfb.addEventListener('securityfailure', (e: any) => {
+        if (token !== connectTokenRef.current || rfbRef.current !== rfb) return;
+        setMessage(e?.detail?.reason ? `VNC security failure: ${e.detail.reason}` : 'VNC security handshake failed.');
+        setStatus('error');
+      });
     } catch (err: any) {
+      if (token !== connectTokenRef.current) return;
       setMessage(err?.message || 'Unable to start graphical VM console.');
       setStatus('error');
     }
@@ -331,16 +363,23 @@ export function QemuVncConsole({
           </Button>
         )}
       </div>
+      {!running && (
+        <div className="text-xs px-3 py-2.5 rounded-xl border border-amber-400/25 bg-amber-400/10 text-amber-200">
+          Start this VM before opening its graphical display.
+        </div>
+      )}
       {message && (
         <div className="text-xs px-3 py-2.5 rounded-xl border border-rose-400/30 bg-rose-500/10 text-rose-300">
           {message}
         </div>
       )}
-      <div
-        ref={screenRef}
-        className="w-full h-[380px] rounded-xl border border-[var(--border-strong)] bg-[#05080d] flex items-center justify-center overflow-hidden text-xs text-[var(--text-soft)]"
-      >
-        {status === 'idle' && 'Click Open Display to connect via Proxmox VNC proxy.'}
+      <div className="relative dark-surface w-full h-[380px] rounded-xl border border-[var(--border-strong)] bg-[#05080d] overflow-hidden">
+        <div ref={screenRef} className="w-full h-full flex items-center justify-center" />
+        {status === 'idle' && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-slate-400 px-4 text-center">
+            Click Open Display to connect via Proxmox VNC proxy.
+          </div>
+        )}
       </div>
     </div>
   );

@@ -4,18 +4,27 @@ import { Badge, Card, CardHeader } from '../../components/ui';
 
 function RuleTable({ title, scope }: { title: string; scope: any }) {
   const rules: any[] = Array.isArray(scope?.rules) ? scope.rules : [];
+  const hasOptErr = Boolean(scope?.errors?.options);
+  const hasRuleErr = Boolean(scope?.errors?.rules);
+  const badgeTone = scope?.enabled === true ? (hasRuleErr ? 'amber' : 'green') : hasOptErr ? 'amber' : 'slate';
+  const badgeLabel =
+    scope?.enabled === true
+      ? hasRuleErr
+        ? 'Enabled (no rule access)'
+        : 'Enabled'
+      : hasOptErr
+      ? 'No permission'
+      : 'Disabled';
   return (
     <div>
       <div className="flex items-center justify-between gap-2 mb-2">
         <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--text-soft)]">{title}</span>
-        <Badge tone={scope?.enabled ? 'green' : 'slate'}>
-          {scope?.errors?.options || scope?.errors?.rules ? 'No permission' : scope?.enabled ? 'Enabled' : 'Disabled'}
-        </Badge>
+        <Badge tone={badgeTone}>{badgeLabel}</Badge>
       </div>
       {rules.length ? (
         <div className="overflow-x-auto rounded-xl border border-[var(--border)]">
           <table className="w-full text-left text-xs">
-            <thead className="bg-white/[0.02] border-b border-[var(--border)] font-mono uppercase text-[var(--text-soft)]">
+            <thead className="bg-slate-500/[0.06] border-b border-[var(--border)] font-mono uppercase text-[var(--text-soft)]">
               <tr>
                 <th className="px-3 py-2">Dir</th>
                 <th className="px-3 py-2">Action</th>
@@ -50,18 +59,43 @@ export function SystemTab({
   firewall,
   sdn,
   maintenance,
+  loading = false,
+  error = '',
 }: {
   cluster: any;
   inventory: any;
   firewall: any;
   sdn: any;
   maintenance: any;
+  loading?: boolean;
+  error?: string;
 }) {
+  const clusterMeta = cluster?.cluster;
   return (
     <div className="space-y-4">
+      {error && (
+        <div className="text-xs px-3.5 py-2.5 rounded-xl border border-rose-400/30 bg-rose-500/10 text-rose-300">
+          {error}
+        </div>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card>
-          <CardHeader eyebrow="Cluster" title="Quorum, nodes & HA" />
+          <CardHeader
+            eyebrow="Cluster"
+            title="Quorum, nodes & HA"
+            action={
+              clusterMeta?.name || typeof clusterMeta?.quorate === 'boolean' ? (
+                <div className="flex items-center gap-2">
+                  {clusterMeta?.name && <Badge tone="slate">{clusterMeta.name}</Badge>}
+                  {typeof clusterMeta?.quorate === 'boolean' && (
+                    <Badge tone={clusterMeta.quorate ? 'green' : 'red'}>
+                      {clusterMeta.quorate ? 'Quorate' : 'No quorum'}
+                    </Badge>
+                  )}
+                </div>
+              ) : undefined
+            }
+          />
           <div className="space-y-2 text-xs">
             {(cluster?.nodes || []).map((n: any) => (
               <div key={n.name} className="flex items-center justify-between p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]">
@@ -83,7 +117,13 @@ export function SystemTab({
                 ))}
               </div>
             )}
-            {!cluster?.nodes?.length && <p className="text-[var(--text-muted)]">Loading cluster state…</p>}
+            {!cluster?.nodes?.length && (
+              <p className="text-[var(--text-muted)]">
+                {loading
+                  ? 'Loading cluster state…'
+                  : cluster?.errors?.status || cluster?.errors?.nodes || 'No cluster membership data available (standalone or insufficient permission).'}
+              </p>
+            )}
           </div>
         </Card>
 
@@ -112,15 +152,27 @@ export function SystemTab({
         <Card>
           <CardHeader eyebrow="Physical Disks" title="Drives & SMART" />
           <div className="space-y-2">
-            {(inventory?.disks || []).map((d: any) => (
-              <div key={d.dev} className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
-                <div className="min-w-0">
-                  <div className="font-mono font-semibold text-[var(--text)]">{d.dev}</div>
-                  <div className="text-[var(--text-soft)] truncate">{d.model || d.type} · {formatBytes(d.size)}</div>
+            {(inventory?.disks || []).map((d: any, i: number) => {
+              const devPath = d.devpath || d.dev || `disk-${i}`;
+              const health = d.smart?.health || d.smart?.text || d.smart?.result || d.health || 'unknown';
+              const isPassed = String(health).toUpperCase() === 'PASSED' || String(health).toUpperCase() === 'OK';
+              return (
+                <div key={devPath} className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
+                  <div className="min-w-0">
+                    <div className="font-mono font-semibold text-[var(--text)]">{devPath}</div>
+                    <div className="text-[var(--text-soft)] truncate">{d.model || d.type || 'disk'} · {formatBytes(d.size)}</div>
+                  </div>
+                  <Badge tone={isPassed ? 'green' : 'slate'}>{String(health)}</Badge>
                 </div>
-                <Badge tone={d.health === 'PASSED' ? 'green' : 'slate'}>{d.health || 'unknown'}</Badge>
-              </div>
-            ))}
+              );
+            })}
+            {!(inventory?.disks || []).length && (
+              <p className="text-xs text-[var(--text-muted)]">
+                {loading
+                  ? 'Loading disks…'
+                  : inventory?.errors?.disks || 'No physical disks reported (may require Sys.Audit permission).'}
+              </p>
+            )}
           </div>
         </Card>
 
@@ -171,12 +223,18 @@ export function SystemTab({
             </div>
             {(maintenance?.updates || []).length ? (
               <div className="space-y-1.5 max-h-56 overflow-y-auto">
-                {maintenance.updates.slice(0, 30).map((u: any, i: number) => (
-                  <div key={u.Package || u.package || i} className="flex justify-between gap-2 p-2 rounded-lg bg-[var(--panel-2)] border border-[var(--border)] font-mono">
-                    <span className="text-[var(--text)] truncate">{u.Package || u.package}</span>
-                    <span className="text-[var(--text-soft)] shrink-0">{u.Version || u.version || ''}</span>
-                  </div>
-                ))}
+                {maintenance.updates.slice(0, 30).map((u: any, i: number) => {
+                  const versionText =
+                    u.currentVersion && u.availableVersion
+                      ? `${u.currentVersion} → ${u.availableVersion}`
+                      : u.availableVersion || u.Version || u.version || '';
+                  return (
+                    <div key={u.Package || u.package || i} className="flex justify-between gap-2 p-2 rounded-lg bg-[var(--panel-2)] border border-[var(--border)] font-mono">
+                      <span className="text-[var(--text)] truncate">{u.Package || u.package}</span>
+                      <span className="text-[var(--text-soft)] shrink-0">{versionText}</span>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <p className="text-[var(--text-soft)]">{maintenance?.errors?.updates || 'No pending updates visible (may require Sys.Modify privilege).'}</p>
@@ -188,12 +246,22 @@ export function SystemTab({
             </div>
             {(maintenance?.repositories || []).length ? (
               <div className="space-y-1.5 max-h-56 overflow-y-auto">
-                {maintenance.repositories.slice(0, 20).map((r: any, i: number) => (
-                  <div key={i} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--panel-2)] border border-[var(--border)]">
-                    <span className="font-mono text-[var(--text-muted)] truncate">{r.name || r.path || r.uri || JSON.stringify(r).slice(0, 50)}</span>
-                    <Badge tone={r.enabled === false ? 'slate' : 'green'}>{r.enabled === false ? 'Off' : 'On'}</Badge>
-                  </div>
-                ))}
+                {maintenance.repositories.slice(0, 20).map((r: any, i: number) => {
+                  const parts = [
+                    ...(Array.isArray(r.uris) ? r.uris : []),
+                    ...(Array.isArray(r.suites) ? r.suites : []),
+                    ...(Array.isArray(r.components) ? r.components : []),
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+                  const label = parts || r.name || r.path || r.uri || JSON.stringify(r).slice(0, 60);
+                  return (
+                    <div key={i} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--panel-2)] border border-[var(--border)]">
+                      <span className="font-mono text-[var(--text-muted)] truncate">{label}</span>
+                      <Badge tone={r.enabled === false ? 'slate' : 'green'}>{r.enabled === false ? 'Off' : 'On'}</Badge>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <p className="text-[var(--text-soft)]">{maintenance?.errors?.repositories || 'No repositories returned.'}</p>

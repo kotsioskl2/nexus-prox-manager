@@ -1,9 +1,17 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Activity, Search } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import { Badge, Card, Drawer, EmptyState } from '../components/ui';
 import type { OverviewResponse, ProxmoxTask } from '../types';
+
+function taskTone(status?: string): 'cyan' | 'green' | 'amber' | 'red' {
+  const s = String(status || '');
+  if (!s) return 'cyan';
+  if (s === 'OK') return 'green';
+  if (/^ERROR:/i.test(s)) return 'red';
+  return 'amber';
+}
 
 export function ActivityView({
   overview,
@@ -15,6 +23,8 @@ export function ActivityView({
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<ProxmoxTask | null>(null);
   const [detail, setDetail] = useState<any>(null);
+  const [detailError, setDetailError] = useState('');
+  const requestTokenRef = useRef(0);
 
   const tasks = (overview?.tasks || []).filter((t) => {
     const q = query.trim().toLowerCase();
@@ -28,14 +38,19 @@ export function ActivityView({
   });
 
   async function openTask(task: ProxmoxTask) {
+    const token = ++requestTokenRef.current;
     setSelected(task);
     setDetail(null);
+    setDetailError('');
     try {
       const node = task.node || overview?.nodes?.[0]?.node || '';
       const res = await api(`/api/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(task.upid)}`);
-      setDetail(res);
+      if (token === requestTokenRef.current) setDetail(res);
     } catch (err: any) {
-      toast(err.message, 'error');
+      if (token === requestTokenRef.current) {
+        setDetailError(err.message || 'Unable to load task log.');
+        toast(err.message, 'error');
+      }
     }
   }
 
@@ -68,7 +83,7 @@ export function ActivityView({
         {tasks.length ? (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="border-b border-[var(--border)] text-[11px] font-mono uppercase tracking-wider text-[var(--text-soft)] bg-white/[0.015]">
+              <thead className="border-b border-[var(--border)] text-[11px] font-mono uppercase tracking-wider text-[var(--text-soft)] bg-slate-500/[0.05]">
                 <tr>
                   <th className="px-5 py-3">Task</th>
                   <th className="px-4 py-3">Node</th>
@@ -78,26 +93,23 @@ export function ActivityView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
-                {tasks.map((t) => {
-                  const ok = !t.status || t.status === 'OK';
-                  return (
-                    <tr
-                      key={t.upid}
-                      onClick={() => openTask(t)}
-                      className="hover:bg-white/[0.03] cursor-pointer transition-colors"
-                    >
-                      <td className="px-5 py-3.5 font-medium text-[var(--text)]">{t.type || 'task'}</td>
-                      <td className="px-4 py-3.5 font-mono text-xs text-[var(--text-muted)]">{t.node || '—'}</td>
-                      <td className="px-4 py-3.5 font-mono text-xs text-[var(--text-muted)]">{t.id || '—'}</td>
-                      <td className="px-4 py-3.5">
-                        <Badge tone={ok ? 'green' : 'amber'}>{t.status || 'Running'}</Badge>
-                      </td>
-                      <td className="px-5 py-3.5 text-right text-xs text-[var(--text-soft)] whitespace-nowrap">
-                        {formatDateTime(t.starttime)}
-                      </td>
-                    </tr>
-                  );
-                })}
+                {tasks.map((t) => (
+                  <tr
+                    key={t.upid || `${t.node}-${t.type}-${t.starttime}`}
+                    onClick={() => openTask(t)}
+                    className="hover:bg-slate-500/[0.08] cursor-pointer transition-colors"
+                  >
+                    <td className="px-5 py-3.5 font-medium text-[var(--text)]">{t.type || 'task'}</td>
+                    <td className="px-4 py-3.5 font-mono text-xs text-[var(--text-muted)]">{t.node || '—'}</td>
+                    <td className="px-4 py-3.5 font-mono text-xs text-[var(--text-muted)]">{t.id || '—'}</td>
+                    <td className="px-4 py-3.5">
+                      <Badge tone={taskTone(t.status)}>{t.status || 'Running'}</Badge>
+                    </td>
+                    <td className="px-5 py-3.5 text-right text-xs text-[var(--text-soft)] whitespace-nowrap">
+                      {formatDateTime(t.starttime)}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -110,20 +122,25 @@ export function ActivityView({
 
       <Drawer
         open={Boolean(selected)}
-        onClose={() => setSelected(null)}
+        onClose={() => {
+          requestTokenRef.current += 1;
+          setSelected(null);
+        }}
         eyebrow={`Task on ${selected?.node || ''}`}
         title={selected?.type || 'Task details'}
         subtitle={selected?.upid}
       >
-        {detail ? (
+        {detailError ? (
+          <EmptyState title="Unable to load task log" description={detailError} />
+        ) : detail ? (
           <div className="space-y-4">
             <div className="flex flex-wrap gap-2">
-              <Badge tone={detail.status?.exitstatus === 'OK' ? 'green' : 'amber'}>
+              <Badge tone={detail.status?.status === 'running' ? 'cyan' : taskTone(detail.status?.exitstatus || detail.status?.status)}>
                 {detail.status?.exitstatus || detail.status?.status || 'Unknown'}
               </Badge>
               {detail.status?.user && <Badge tone="slate">{detail.status.user}</Badge>}
             </div>
-            <pre className="p-4 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 overflow-x-auto max-h-[60vh] whitespace-pre-wrap">
+            <pre className="dark-surface p-4 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 overflow-x-auto max-h-[60vh] whitespace-pre-wrap">
               {(Array.isArray(detail.log) ? detail.log : [])
                 .map((line: any) => (typeof line === 'string' ? line : line?.t || ''))
                 .join('\n') || 'No log lines returned.'}

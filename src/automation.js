@@ -2,36 +2,42 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-const dataDir = process.env.NEXUS_DATA_DIR || '/data';
-const policyFile = path.join(dataDir, 'backup-policies.json');
-const metricFile = path.join(dataDir, 'metrics.jsonl');
-const alertStateFile = path.join(dataDir, 'alert-state.json');
-const alertHistoryFile = path.join(dataDir, 'alerts.json');
-const maintenanceWindowFile = path.join(dataDir, 'maintenance-windows.json');
+const dataDir = () => process.env.NEXUS_DATA_DIR || '/data';
+const policyFile = () => path.join(dataDir(), 'backup-policies.json');
+const metricFile = () => path.join(dataDir(), 'metrics.jsonl');
+const alertStateFile = () => path.join(dataDir(), 'alert-state.json');
+const alertHistoryFile = () => path.join(dataDir(), 'alerts.json');
+const maintenanceWindowFile = () => path.join(dataDir(), 'maintenance-windows.json');
 const memoryPolicies = [];
 const memoryMetrics = [];
-const lastAlertState = new Map();
+let memoryAlertState = {};
 const memoryAlerts = [];
 const memoryMaintenanceWindows = [];
 
-function ensureDir() { fs.mkdirSync(dataDir, { recursive: true }); }
+function ensureDir() { fs.mkdirSync(dataDir(), { recursive: true, mode: 0o700 }); }
+function atomicWriteJson(file, data) {
+  ensureDir();
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
 function readPolicies() {
-  try { const parsed = JSON.parse(fs.readFileSync(policyFile, 'utf8')); return Array.isArray(parsed) ? parsed : []; }
+  try { const parsed = JSON.parse(fs.readFileSync(policyFile(), 'utf8')); return Array.isArray(parsed) ? parsed : []; }
   catch { return [...memoryPolicies]; }
 }
 function writePolicies(items) {
   memoryPolicies.splice(0, memoryPolicies.length, ...items);
-  try { ensureDir(); const tmp = `${policyFile}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(items, null, 2), { mode: 0o600 }); fs.renameSync(tmp, policyFile); } catch { /* in-memory fallback for demo/read-only runs */ }
+  try { atomicWriteJson(policyFile(), items); } catch { /* in-memory fallback for demo/read-only runs */ }
 }
 function safeId(value) { return typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value); }
 
 function readMaintenanceWindows() {
-  try { const parsed = JSON.parse(fs.readFileSync(maintenanceWindowFile, 'utf8')); return Array.isArray(parsed) ? parsed : []; }
+  try { const parsed = JSON.parse(fs.readFileSync(maintenanceWindowFile(), 'utf8')); return Array.isArray(parsed) ? parsed : []; }
   catch { return [...memoryMaintenanceWindows]; }
 }
 function writeMaintenanceWindows(items) {
   memoryMaintenanceWindows.splice(0, memoryMaintenanceWindows.length, ...items);
-  try { ensureDir(); const tmp = `${maintenanceWindowFile}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(items, null, 2), { mode: 0o600 }); fs.renameSync(tmp, maintenanceWindowFile); }
+  try { atomicWriteJson(maintenanceWindowFile(), items); }
   catch { /* in-memory fallback for demo/read-only runs */ }
 }
 
@@ -132,9 +138,13 @@ export function validateBackupPolicy(input) {
   if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('Schedule time must use HH:MM (24-hour clock).');
   const days = [...new Set((Array.isArray(input.days) ? input.days : []).map(Number))].sort();
   if (!days.length || days.some(day => !Number.isInteger(day) || day < 0 || day > 6)) throw new Error('Choose at least one weekday (0=Sunday through 6=Saturday).');
+  const type = input.type === undefined || input.type === null || input.type === ''
+    ? 'qemu'
+    : String(input.type);
+  if (!['qemu', 'lxc'].includes(type)) throw new Error('Guest type must be qemu or lxc.');
   const label = String(input.label || `Guest ${vmid}`).trim().slice(0, 64);
   if (!label) throw new Error('Policy label cannot be empty.');
-  return { node, vmid, storage, mode, time, days, label, enabled: input.enabled !== false };
+  return { node, type, vmid, storage, mode, ...(mode === 'stop' ? { allowStopMode: true } : {}), time, days, label, enabled: input.enabled !== false };
 }
 export function listBackupPolicies() { return readPolicies(); }
 export function createBackupPolicy(input) {
@@ -162,10 +172,13 @@ export function recordMetric({ at = new Date().toISOString(), node, cpu, memoryP
   memoryMetrics.push(sample); if (memoryMetrics.length > 2000) memoryMetrics.shift();
   try {
     ensureDir();
-    fs.appendFileSync(metricFile, `${JSON.stringify(sample)}\n`, { mode: 0o600 });
-    if (fs.statSync(metricFile).size > 1024 * 1024) {
-      const lines = fs.readFileSync(metricFile, 'utf8').split('\n').filter(Boolean).slice(-2000);
-      fs.writeFileSync(metricFile, `${lines.join('\n')}\n`, { mode: 0o600 });
+    const file = metricFile();
+    fs.appendFileSync(file, `${JSON.stringify(sample)}\n`, { mode: 0o600 });
+    if (fs.statSync(file).size > 1024 * 1024) {
+      const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-2000);
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, `${lines.join('\n')}\n`, { mode: 0o600 });
+      fs.renameSync(tmp, file);
     }
   } catch { /* optional persistence */ }
   return sample;
@@ -176,26 +189,33 @@ export function listMetrics({ hours = 24, limit = 500 } = {}) {
   const cutoff = Date.now() - Math.max(1, Math.min(168, Number(hours) || 24)) * 3600000;
   const max = Math.max(1, Math.min(2000, Number(limit) || 500));
   let disk = [];
-  try { disk = fs.readFileSync(metricFile, 'utf8').split('\n').filter(Boolean).slice(-2000).map(line => JSON.parse(line)); } catch { /* no persisted samples yet */ }
+  try {
+    const file = metricFile();
+    for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-2000)) {
+      try { disk.push(JSON.parse(line)); } catch { /* skip corrupt line */ }
+    }
+  } catch { /* no persisted samples yet */ }
   const all = [...disk, ...memoryMetrics]; const seen = new Set();
   return all.filter(item => { const key = `${item.at}|${item.node}`; if (seen.has(key)) return false; seen.add(key); return Date.parse(item.at) >= cutoff; }).slice(-max);
 }
 function readAlertState() {
-  try { return JSON.parse(fs.readFileSync(alertStateFile, 'utf8')) || {}; } catch { return {}; }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(alertStateFile(), 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch { /* fallback to in-memory copy */ }
+  return { ...memoryAlertState };
 }
-function writeAlertState(state) { try { ensureDir(); fs.writeFileSync(alertStateFile, JSON.stringify(state, null, 2), { mode: 0o600 }); } catch { /* best effort */ } }
+function writeAlertState(state) {
+  memoryAlertState = { ...state };
+  try { atomicWriteJson(alertStateFile(), state); } catch { /* keep memoryAlertState to avoid duplicate alert storms */ }
+}
 function readAlertHistory() {
-  try { const parsed = JSON.parse(fs.readFileSync(alertHistoryFile, 'utf8')); return Array.isArray(parsed) ? parsed : []; }
+  try { const parsed = JSON.parse(fs.readFileSync(alertHistoryFile(), 'utf8')); return Array.isArray(parsed) ? parsed : []; }
   catch { return [...memoryAlerts]; }
 }
 function writeAlertHistory(alerts) {
   memoryAlerts.splice(0, memoryAlerts.length, ...alerts);
-  try {
-    ensureDir();
-    const tmp = `${alertHistoryFile}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(alerts.slice(-500), null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, alertHistoryFile);
-  } catch { /* in-memory fallback for demo/read-only runs */ }
+  try { atomicWriteJson(alertHistoryFile(), alerts.slice(-500)); } catch { /* in-memory fallback for demo/read-only runs */ }
 }
 export function listAlerts(limit = 100) {
   const disk = readAlertHistory();
@@ -230,6 +250,10 @@ function escapeHtmlBasic(value) {
   return String(value ?? '').replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
 }
 
+function headerSafe(value) {
+  return String(value ?? '').replace(/[\r\n]+/g, ' ').replace(/[^\x20-\x7E]/g, '').trim().slice(0, 120) || 'NEXUS Notification';
+}
+
 export function formatWebhookMessage(event = {}) {
   const type = String(event.type || 'notification');
   const titleMap = {
@@ -238,6 +262,7 @@ export function formatWebhookMessage(event = {}) {
     'scheduled-backup-accepted': `NEXUS Backup started: ${event.policy || `Guest ${event.vmid || ''}`}`,
     'scheduled-backup-failed': `NEXUS Backup failed: ${event.policy || `Guest ${event.vmid || ''}`}`,
     'maintenance-reminder': `NEXUS Maintenance reminder: ${event.label || event.node || ''}`,
+    'maintenance-window-upcoming': `NEXUS Maintenance reminder: ${event.label || event.node || ''}`,
     'webhook-test': 'NEXUS Test Notification',
   };
   const title = titleMap[type] || `NEXUS Notification (${type})`;
@@ -246,6 +271,10 @@ export function formatWebhookMessage(event = {}) {
   if (event.target) lines.push(`Target: ${event.target}`);
   if (event.vmid !== undefined) lines.push(`Guest ID: ${event.vmid}`);
   if (event.storage) lines.push(`Storage: ${event.storage}`);
+  if (event.startAt) lines.push(`Starts: ${event.startAt}`);
+  if (event.durationMinutes !== undefined) lines.push(`Duration: ${event.durationMinutes} min`);
+  if (event.lateReminder) lines.push('Status: Window already started (late reminder)');
+  if (event.notes) lines.push(`Notes: ${event.notes}`);
   if (event.value !== undefined && event.threshold !== undefined) lines.push(`Value: ${event.value}% (threshold ${event.threshold}%)`);
   if (event.severity) lines.push(`Severity: ${String(event.severity).toUpperCase()}`);
   if (event.error) lines.push(`Error: ${event.error}`);
@@ -273,7 +302,7 @@ export function buildWebhookRequest(url, event, { format = 'auto', telegramChatI
       format: 'ntfy',
       headers: {
         'content-type': 'text/plain; charset=utf-8',
-        Title: title,
+        Title: headerSafe(title),
         Priority: isError ? 'high' : 'default',
         Tags: isError ? 'warning' : isResolved ? 'white_check_mark' : 'bell',
       },
@@ -306,7 +335,7 @@ export async function sendWebhook(url, event, fetchImpl = fetch, options = {}) {
     format: options.format || process.env.NEXUS_WEBHOOK_FORMAT || 'auto',
     telegramChatId: options.telegramChatId || process.env.NEXUS_TELEGRAM_CHAT_ID || '',
   });
-  const response = await fetchImpl(parsed, { method: 'POST', headers: req.headers, body: req.body, signal: AbortSignal.timeout(5000) });
+  const response = await fetchImpl(parsed, { method: 'POST', headers: req.headers, body: req.body, redirect: 'error', signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw new Error(`Webhook returned HTTP ${response.status}.`);
   return { sent: true, format: req.format };
 }
@@ -332,7 +361,7 @@ export async function evaluateThresholdAlerts({ node, cpu, memoryPercent, cpuThr
       const history = readAlertHistory();
       history.push(event);
       writeAlertHistory(history.slice(-500));
-      if (webhookUrl) await send(webhookUrl, { ...event, acknowledgedAt: undefined }).catch(() => {});
+      if (webhookUrl) await send(webhookUrl, { ...event, acknowledgedAt: undefined }).catch(err => console.warn(`NEXUS webhook: ${err.message}`));
     } else if (!above && wasAbove) {
       const history = readAlertHistory();
       const active = [...history].reverse().find(item => item.node === node && item.metric === metric && String(item.target || '') === target && !item.resolvedAt);
@@ -341,7 +370,7 @@ export async function evaluateThresholdAlerts({ node, cpu, memoryPercent, cpuThr
         if (index >= 0) {
           history[index] = { ...history[index], resolvedAt: new Date().toISOString(), resolvedValue: value };
           writeAlertHistory(history.slice(-500));
-          if (webhookUrl) await send(webhookUrl, { type: 'threshold-resolved', node, metric, ...(target ? { target } : {}), value, threshold, alertId: active.id, at: history[index].resolvedAt }).catch(() => {});
+          if (webhookUrl) await send(webhookUrl, { type: 'threshold-resolved', node, metric, ...(target ? { target } : {}), value, threshold, alertId: active.id, at: history[index].resolvedAt }).catch(err => console.warn(`NEXUS webhook: ${err.message}`));
         }
       }
     }
@@ -364,12 +393,14 @@ export async function runDueBackupPolicies({ now = new Date(), runBackup, demo =
       policy.lastResult = demo ? 'simulated' : 'accepted';
       policy.lastTask = result?.task || null;
       results.push({ id: policy.id, status: policy.lastResult, result });
-      await notify({ type: 'scheduled-backup-accepted', policy: policy.label, node: policy.node, vmid: policy.vmid, storage: policy.storage, demo });
+      try { await notify({ type: 'scheduled-backup-accepted', policy: policy.label, node: policy.node, vmid: policy.vmid, storage: policy.storage, demo }); }
+      catch (notifyErr) { console.warn(`NEXUS backup notify: ${notifyErr.message}`); }
     } catch (error) {
       policy.lastResult = `failed: ${String(error.message || error).slice(0, 180)}`;
       policy.lastTask = null;
       results.push({ id: policy.id, status: 'failed', error: policy.lastResult });
-      await notify({ type: 'scheduled-backup-failed', policy: policy.label, node: policy.node, vmid: policy.vmid, error: policy.lastResult, demo: false });
+      try { await notify({ type: 'scheduled-backup-failed', policy: policy.label, node: policy.node, vmid: policy.vmid, error: policy.lastResult, demo: false }); }
+      catch (notifyErr) { console.warn(`NEXUS backup notify: ${notifyErr.message}`); }
     }
     writePolicies(items);
   }
