@@ -3,6 +3,7 @@ import { Archive, Camera, CheckCircle2, HardDrive, ShieldAlert } from 'lucide-re
 import { api } from '../../lib/api';
 import { formatBytes, formatDateTime } from '../../lib/format';
 import { Badge, Button, Card, CardHeader, EmptyState, Field } from '../../components/ui';
+import { TaskMonitor } from '../../components/TaskMonitor';
 import type { ConfirmOptions, ProxmoxResource } from '../../types';
 
 export function BackupsTab({
@@ -43,6 +44,7 @@ export function BackupsTab({
   const [keepLast, setKeepLast] = useState('3');
   const [maxAgeDays, setMaxAgeDays] = useState('30');
   const [retention, setRetention] = useState<any>(null);
+  const [activeTask, setActiveTask] = useState<{ node: string; upid: string; title: string } | null>(null);
 
   useEffect(() => {
     if (!snapGuest && defaultGuestKey) setSnapGuest(defaultGuestKey);
@@ -77,10 +79,11 @@ export function BackupsTab({
     e.preventDefault();
     const g = parseGuest(snapGuest);
     try {
-      await api(`/api/resources/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}/snapshots`, {
+      const res = await api<any>(`/api/resources/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}/snapshots`, {
         method: 'POST',
         body: JSON.stringify({ name: snapName.trim(), description: snapDesc.trim() }),
       });
+      if (res.task) setActiveTask({ node: g.node, upid: res.task, title: `Snapshot ${snapName.trim()} (${g.vmid})` });
       toast('Snapshot task accepted by Proxmox.');
       setSnapName('');
       setSnapDesc('');
@@ -121,10 +124,11 @@ export function BackupsTab({
     });
     if (!ok) return;
     try {
-      await api(`/api/nodes/${encodeURIComponent(g.node)}/backup`, {
+      const res = await api<any>(`/api/nodes/${encodeURIComponent(g.node)}/backup`, {
         method: 'POST',
         body: JSON.stringify({ vmid: g.vmid, storage: bkStorage, mode: bkMode, compress: 'zstd' }),
       });
+      if (res.task) setActiveTask({ node: g.node, upid: res.task, title: `Backup guest ${g.vmid} → ${bkStorage}` });
       toast('Backup task accepted by Proxmox.');
     } catch (err: any) {
       toast(err.message, 'error');
@@ -169,7 +173,7 @@ export function BackupsTab({
     });
     if (res !== phrase) return;
     try {
-      await api(`/api/nodes/${encodeURIComponent(primaryNode)}/restore`, {
+      const restoreRes = await api<any>(`/api/nodes/${encodeURIComponent(primaryNode)}/restore`, {
         method: 'POST',
         body: JSON.stringify({
           type: resType,
@@ -179,6 +183,7 @@ export function BackupsTab({
           confirmation: phrase,
         }),
       });
+      if (restoreRes.task) setActiveTask({ node: primaryNode, upid: restoreRes.task, title: `Restore → guest ${newVmid}` });
       toast(`Restore task accepted for guest ${newVmid}.`);
       setResNewId('');
       setRestoreCheck(null);
@@ -192,6 +197,14 @@ export function BackupsTab({
 
   return (
     <div className="space-y-4">
+      {activeTask && (
+        <TaskMonitor
+          node={activeTask.node}
+          upid={activeTask.upid}
+          title={activeTask.title}
+          onClose={() => setActiveTask(null)}
+        />
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card>
           <CardHeader eyebrow="Recovery Point" title="Create snapshot" description="Take a quick restore point before updating a VM or container." />

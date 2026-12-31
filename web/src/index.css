@@ -21,18 +21,46 @@
   --text: #f3f6fb;
   --text-muted: #94a3b8;
   --text-soft: #6f7f96;
+  --badge-cyan: #67e8f9;
+  --badge-green: #6ee7b7;
+  --badge-amber: #fcd34d;
+  --badge-red: #fda4af;
+  --chart-grid: rgba(148, 163, 184, 0.12);
+  --chart-tick: #7e8fa6;
 }
 
 html.light {
   color-scheme: light;
-  --bg: #f4f6fa;
+  --bg: #f1f5f9;
   --panel: #ffffff;
   --panel-2: #f8fafc;
-  --border: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.16);
+  --border: rgba(15, 23, 42, 0.10);
+  --border-strong: rgba(15, 23, 42, 0.18);
   --text: #0f172a;
-  --text-muted: #475569;
+  --text-muted: #334155;
   --text-soft: #64748b;
+  --badge-cyan: #0e7490;
+  --badge-green: #047857;
+  --badge-amber: #b45309;
+  --badge-red: #be123c;
+  --chart-grid: rgba(15, 23, 42, 0.10);
+  --chart-tick: #475569;
+}
+
+html.light .text-cyan-300,
+html.light .text-cyan-200 {
+  color: #0e7490 !important;
+}
+html.light .text-emerald-300 {
+  color: #047857 !important;
+}
+html.light .text-amber-300,
+html.light .text-amber-200 {
+  color: #b45309 !important;
+}
+html.light .text-rose-300,
+html.light .text-rose-200 {
+  color: #be123c !important;
 }
 
 html,

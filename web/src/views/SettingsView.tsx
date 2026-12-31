@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Copy,
@@ -31,6 +31,11 @@ export function SettingsView({
   const [diagLoading, setDiagLoading] = useState(false);
   const [diag, setDiag] = useState<DiagnosticsResponse | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<{ currentVersion: string; latestVersion: string; updateAvailable: boolean; reachable: boolean; updateCommand: string } | null>(null);
+
+  useEffect(() => {
+    api<any>('/api/update-check').then(setUpdateInfo).catch(() => {});
+  }, []);
 
   async function testConn() {
     setTesting(true);
@@ -197,6 +202,52 @@ export function SettingsView({
             </div>
             <Button variant="secondary" className="w-full" onClick={exportState} disabled={exporting}>
               <Download className="w-4 h-4" /> {exporting ? 'Exporting…' : 'Export NEXUS data backup (.json)'}
+            </Button>
+          </div>
+        </Card>
+
+        <Card>
+          <CardHeader
+            eyebrow="Updates"
+            title="Version & 1-line updater"
+            description="Checks GitHub for newer releases (cached 15 min, works safely offline). Adjust 101 if your LXC ID differs."
+            action={
+              <Badge
+                tone={
+                  !updateInfo
+                    ? 'slate'
+                    : updateInfo.updateAvailable
+                    ? 'amber'
+                    : updateInfo.reachable
+                    ? 'green'
+                    : 'slate'
+                }
+              >
+                {!updateInfo
+                  ? 'Checking…'
+                  : updateInfo.updateAvailable
+                  ? `Update: v${updateInfo.latestVersion}`
+                  : updateInfo.reachable
+                  ? `Up to date · v${updateInfo.currentVersion}`
+                  : `Offline · v${updateInfo.currentVersion}`}
+              </Badge>
+            }
+          />
+          <div className="space-y-3">
+            <pre className="p-3 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-[11px] font-mono text-cyan-200 overflow-x-auto whitespace-pre-wrap break-all">
+              {updateInfo?.updateCommand || "pct exec 101 -- bash -c 'curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash'"}
+            </pre>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() =>
+                navigator.clipboard
+                  ?.writeText(updateInfo?.updateCommand || "pct exec 101 -- bash -c 'curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash'")
+                  .then(() => toast('Update command copied.'))
+                  .catch(() => toast('Copy the command above manually.', 'info'))
+              }
+            >
+              <Copy className="w-3.5 h-3.5" /> Copy update command
             </Button>
           </div>
         </Card>

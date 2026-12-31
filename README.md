@@ -19,8 +19,9 @@ NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homel
 - Historical CPU/memory RRD charts per node and per guest, plus per-storage-pool usage history with a cautious linear time-to-full estimate (`1h`, `24h`, `7d`, `30d`, `1y`).
 - Start, gracefully shut down and reboot QEMU VMs and LXC containers.
 - Guest configuration, status, snapshots and virtual NIC details (bridge, VLAN tag/trunks, firewall flag, MAC and IP settings).
-- Guest-scoped LXC shell and QEMU serial terminal via xterm.js (`5.5.0` + addon-fit `0.10.0` via jsDelivr); a basic command fallback remains available if those assets cannot load. Proxmox API tokens and short-lived terminal tickets stay backend-only.
-- Graphical QEMU VM display through a short-lived Proxmox VNC proxy and noVNC (`@novnc/novnc@1.6.0` via jsDelivr). LXC guests use the separate terminal console.
+- Guest-scoped LXC shell and QEMU serial terminal via self-hosted `@xterm/xterm` in the React UI (legacy fallback uses xterm.js `5.5.0` + addon-fit `0.10.0` via jsDelivr; a basic command fallback remains available if those assets cannot load). Proxmox API tokens and short-lived terminal tickets stay backend-only.
+- Graphical QEMU VM display through a short-lived Proxmox VNC proxy and self-hosted `@novnc/novnc` (`1.7.0`) in the React UI — zero external CDN requests required on air-gapped LANs. LXC guests use the separate terminal console.
+- Inline live task monitor (`TaskMonitor`) polling Proxmox UPID status and streaming task logs directly inside Compute (clone, create, snapshot), Backups (snapshot, backup, restore), and PBS (restore) views.
 - Named guest snapshots (live rollback is feature-gated behind `ALLOW_SNAPSHOT_ROLLBACK=true` and typed `ROLLBACK <VMID>` confirmation).
 - Manual guest backups, task status/log inspection, read-only backup capacity preflight, non-destructive retention review (never deletes archives automatically), restore preflight and restore to a **new guest ID** only.
 - Full clone of an existing guest to a new validated ID and name.
@@ -39,12 +40,14 @@ NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homel
 - Persistent recurring backup policies (guest, storage, weekdays, local time, backup mode) with pause/resume/delete controls.
 - CPU, RAM and per-storage-pool threshold alerts with warning/critical severity, automatic resolution and persistent acknowledgement history.
 - One-off per-node maintenance window planner with optional one-time 30-minute reminders (no automatic guest shutdown, reboot or package installation).
-- Optional HTTPS webhook notifications (`NEXUS_WEBHOOK_URL`) and a webhook test action on Operations.
+- Optional HTTPS webhook notifications (`NEXUS_WEBHOOK_URL`) with auto-detected or explicit formatting (`NEXUS_WEBHOOK_FORMAT=auto|generic|discord|ntfy|telegram`, optional `NEXUS_TELEGRAM_CHAT_ID`) and a webhook test action on Operations.
+- Custom App Launcher bookmarks persisted under `${NEXUS_DATA_DIR}/bookmarks.json` (HTTP/HTTPS validated, up to 50 entries) and searchable from the Command Palette (`Ctrl+K` / `Cmd+K`).
 
 ### Security, diagnostics and UI
-- Live-mode administrator login with full-screen overlay, scrypt password hashing, session cookies (`SameSite=Strict`, optional `Secure`), bounded login throttling and exact same-origin `Origin` checks on login, logout and live-mode writes.
+- Live-mode administrator login with full-screen overlay, scrypt password hashing, persistent SHA-256-hashed sessions (`/data/sessions.json`, mode `0600`, surviving container restarts without storing raw session IDs), session cookies (`SameSite=Strict`, optional `Secure`), bounded login throttling and exact same-origin `Origin` checks on login, logout and live-mode writes.
 - Backend-only Proxmox and PBS API tokens; allow-listed, validated mutations; persistent audit log under `NEXUS_DATA_DIR` (`/data`).
-- Read-only deployment diagnostics on Settings (mode, credentials completeness, auth, HTTPS, optional PBS/Docker, Compose path, `/data` access and webhook) without exposing secret values.
+- Read-only deployment diagnostics on Settings (mode, credentials completeness, auth, HTTPS, optional PBS/Docker, Compose path, `/data` access and webhook) without exposing secret values, plus secret-free JSON state export (`GET /api/export-state`) and cached GitHub update check (`GET /api/update-check`).
+- 100% offline-ready React UI with self-hosted `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@xterm/xterm`, and `@novnc/novnc`, plus dark/light theme support with tuned contrast variables for badges and Recharts graphs.
 - Non-root container user (`node`), read-only root filesystem, dropped Linux capabilities and `no-new-privileges`.
 
 NEXUS deliberately does **not** expose a Proxmox host shell, arbitrary Docker `exec`, disk formatting, storage-pool creation/deletion, firewall/SDN/network editing, guest deletion, backup overwrite/auto-deletion, Docker container/volume deletion or automatic Compose rollback. See [docs-ROADMAP.md](docs-ROADMAP.md) and [docs-SECURITY.md](docs-SECURITY.md).
@@ -168,6 +171,8 @@ To disable it later without affecting existing Docker workloads:
 | `COMPOSE_PROJECTS_ROOT` | Host folder holding one subfolder per trusted Compose project (default `/opt/compose-projects`) |
 | `DOCKER_CLI_PATH` | Docker CLI executable path inside container (default `/usr/bin/docker`) |
 | `NEXUS_WEBHOOK_URL` | Optional HTTPS webhook for threshold alerts, backups and maintenance reminders |
+| `NEXUS_WEBHOOK_FORMAT` | Optional webhook payload formatter: `auto` (default), `generic`, `discord`, `ntfy`, or `telegram` |
+| `NEXUS_TELEGRAM_CHAT_ID` | Required when `NEXUS_WEBHOOK_FORMAT=telegram` (or auto-detected Telegram Bot API URL) |
 | `ALERT_CPU_THRESHOLD` / `ALERT_MEMORY_THRESHOLD` / `ALERT_STORAGE_THRESHOLD` | Alert thresholds in percent (default `90`) |
 | `ALLOW_SNAPSHOT_ROLLBACK` | Set `true` only after reviewing rollback risk and ACLs |
 | `ALLOW_FORCE_STOP` | Set `true` only if immediate hard stop should be allowed |
@@ -193,8 +198,8 @@ Override with `GITHUB_OWNER` / `GITHUB_REPO` when needed.
 
 ```text
 nexus-prox-manager/
-├── .github/workflows/          # CI (79 tests + React UI build) and tagged release packaging
-├── web/                        # React + Vite + Tailwind + Lucide + Recharts + offline xterm.js UI
+├── .github/workflows/          # CI (backend tests + React UI build) and tagged release packaging
+├── web/                        # React + Vite + Tailwind + Lucide + Recharts + offline fonts/xterm/noVNC UI
 ├── public/                     # Legacy fallback UI and /setup.html guide
 ├── scripts/                    # Release verification helpers
 ├── src/                        # Node backend and Proxmox/PBS/Docker adapters
@@ -214,7 +219,7 @@ nexus-prox-manager/
 
 ## Validation notes
 
-The automated test suite (`npm test`, 79 tests) runs on Linux (`ubuntu-latest` CI) against demo-mode HTTP requests, a local mock Docker Engine Unix socket, and a local Compose CLI stub. Five POSIX-only fixture tests (`tests/compose.test.js` and `tests/docker.test.js`) require Unix sockets, executable shell stubs and symlink permissions and do not pass natively on Windows. Automated tests do not verify compatibility with your live Proxmox VE host, PBS server, Docker daemon, storage layout or API token permissions; complete live verification on your Docker LXC using `./install.sh` and the checklist in [docs-ROADMAP.md](docs-ROADMAP.md).
+The automated test suite (`npm test`, 83 tests) runs on Linux (`ubuntu-latest` CI) against demo-mode HTTP requests, a local mock Docker Engine Unix socket, and a local Compose CLI stub. Five POSIX-only fixture tests (`tests/compose.test.js` and `tests/docker.test.js`) require Unix sockets, executable shell stubs and symlink permissions and do not pass natively on Windows. Automated tests do not verify compatibility with your live Proxmox VE host, PBS server, Docker daemon, storage layout or API token permissions; complete live verification on your Docker LXC using `./install.sh` and the checklist in [docs-ROADMAP.md](docs-ROADMAP.md).
 
 ## Commercial distribution readiness
 

@@ -21,6 +21,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '../public');
 const webDistDir = path.resolve(__dirname, '../web/dist');
 let appVersion = '0.0.0';
+let updateCheckCache = null;
 try { appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')).version || appVersion; } catch { /* ignore */ }
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' };
 const MAX_BODY_BYTES = 16 * 1024;
@@ -342,6 +343,38 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/audit' && req.method === 'GET') {
       return sendJson(res, 200, { events: getAudit(Number(url.searchParams.get('limit') || 100)) });
+    }
+
+    if (pathname === '/api/update-check' && req.method === 'GET') {
+      const now = Date.now();
+      const repoUrl = 'https://github.com/kotsioskl2/nexus-prox-manager';
+      const updateCommand = "pct exec 101 -- bash -c 'curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash'";
+      if (!updateCheckCache || now - updateCheckCache.checkedAt > 15 * 60 * 1000) {
+        let latestVersion = appVersion;
+        let reachable = false;
+        try {
+          const resp = await fetch('https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/package.json', { signal: AbortSignal.timeout(4000) });
+          if (resp.ok) {
+            const remotePkg = await resp.json();
+            if (typeof remotePkg?.version === 'string' && /^\d+\.\d+\.\d+/.test(remotePkg.version)) {
+              latestVersion = remotePkg.version;
+              reachable = true;
+            }
+          }
+        } catch { /* offline or private repo */ }
+        const isNewer = (latest, current) => {
+          const a = String(latest).split(/[.-]/).slice(0, 3).map(Number);
+          const b = String(current).split(/[.-]/).slice(0, 3).map(Number);
+          for (let i = 0; i < 3; i += 1) {
+            if ((a[i] || 0) > (b[i] || 0)) return true;
+            if ((a[i] || 0) < (b[i] || 0)) return false;
+          }
+          return false;
+        };
+        const updateAvailable = reachable && isNewer(latestVersion, appVersion);
+        updateCheckCache = { checkedAt: now, currentVersion: appVersion, latestVersion, reachable, updateAvailable, repoUrl, updateCommand };
+      }
+      return sendJson(res, 200, updateCheckCache);
     }
 
     if (pathname === '/api/export-state' && req.method === 'GET') {

@@ -15,6 +15,7 @@ import { api } from '../lib/api';
 import { cn, formatBytes, formatDuration, isRunning, pct } from '../lib/format';
 import { CpuMemoryChart } from '../components/Charts';
 import { GuestTerminal, QemuVncConsole } from '../components/GuestConsole';
+import { TaskMonitor } from '../components/TaskMonitor';
 import { Badge, Button, Card, Drawer, EmptyState, Field, Meter, SubTabs } from '../components/ui';
 import type { ConfirmOptions, OverviewResponse, ProxmoxResource, RrdSample, StatusResponse } from '../types';
 
@@ -40,6 +41,7 @@ export function ComputeView({
   const [filter, setFilter] = useState<'all' | 'qemu' | 'lxc' | 'running' | 'stopped'>('all');
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [activeTask, setActiveTask] = useState<{ node: string; upid: string; title: string } | null>(null);
 
   const allGuests = (overview?.resources || []).filter((r) => r.type === 'qemu' || r.type === 'lxc');
   const filtered = allGuests.filter((g) => {
@@ -98,6 +100,14 @@ export function ComputeView({
       </div>
 
       {/* Filters & Search */}
+      {activeTask && (
+        <TaskMonitor
+          node={activeTask.node}
+          upid={activeTask.upid}
+          title={activeTask.title}
+          onClose={() => setActiveTask(null)}
+        />
+      )}
       <div className="flex flex-col md:flex-row gap-3 md:items-center justify-between">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
           {(
@@ -241,7 +251,8 @@ export function ComputeView({
         open={createOpen}
         nodes={(overview?.nodes || []).map((n) => n.node)}
         onClose={() => setCreateOpen(false)}
-        onCreated={() => {
+        onCreated={(taskInfo) => {
+          if (taskInfo) setActiveTask(taskInfo);
           setCreateOpen(false);
           onRefresh();
         }}
@@ -278,10 +289,12 @@ function GuestDetailDrawer({
   const [snapDesc, setSnapDesc] = useState('');
   const [cloneId, setCloneId] = useState('');
   const [cloneName, setCloneName] = useState('');
+  const [drawerTask, setDrawerTask] = useState<{ node: string; upid: string; title: string } | null>(null);
 
   useEffect(() => {
     if (!guest) return;
     setTab(initialTab);
+    setDrawerTask(null);
     setLoading(true);
     setDetail(null);
     api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/details`)
@@ -310,10 +323,11 @@ function GuestDetailDrawer({
     e.preventDefault();
     if (!guest) return;
     try {
-      await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/snapshots`, {
+      const res = await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/snapshots`, {
         method: 'POST',
         body: JSON.stringify({ name: snapName.trim(), description: snapDesc.trim() }),
       });
+      if (res?.task) setDrawerTask({ node: guest.node, upid: res.task, title: `Snapshot ${snapName.trim()} (${guest.vmid})` });
       toast('Snapshot task accepted.');
       setSnapName('');
       setSnapDesc('');
@@ -359,10 +373,11 @@ function GuestDetailDrawer({
     });
     if (!ok) return;
     try {
-      await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/clone`, {
+      const res = await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/clone`, {
         method: 'POST',
         body: JSON.stringify({ newVmid, name: cloneName.trim() }),
       });
+      if (res?.task) setDrawerTask({ node: guest.node, upid: res.task, title: `Clone ${guest.vmid} → ${newVmid} (${cloneName.trim()})` });
       toast('Clone task accepted by Proxmox.');
       setCloneId('');
       setCloneName('');
@@ -470,6 +485,14 @@ function GuestDetailDrawer({
           </div>
         ) : (
           <div className="space-y-6">
+            {drawerTask && (
+              <TaskMonitor
+                node={drawerTask.node}
+                upid={drawerTask.upid}
+                title={drawerTask.title}
+                onClose={() => setDrawerTask(null)}
+              />
+            )}
             <div>
               <h4 className="text-sm font-semibold text-[var(--text)] mb-3 flex items-center gap-2">
                 <Camera className="w-4 h-4 text-cyan-400" /> Snapshots ({snapshots.length})
@@ -564,7 +587,7 @@ function CreateGuestDrawer({
   open: boolean;
   nodes: string[];
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (taskInfo?: { node: string; upid: string; title: string }) => void;
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
 }) {
@@ -631,15 +654,20 @@ function CreateGuestDrawer({
         if (rootPassword) payload.rootPassword = rootPassword;
         if (sshPublicKeys.trim()) payload.sshPublicKeys = sshPublicKeys.trim();
       }
-      await api(`/api/nodes/${encodeURIComponent(activeNode)}/guests`, {
+      const res = await api(`/api/nodes/${encodeURIComponent(activeNode)}/guests`, {
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      toast(`Creation task accepted for ${name.trim()} (${vmid}).`);
+      const createdName = name.trim();
+      toast(`Creation task accepted for ${createdName} (${vmid}).`);
       setName('');
       setRootPassword('');
       setSshPublicKeys('');
-      onCreated();
+      onCreated(
+        res?.task
+          ? { node: activeNode, upid: res.task, title: `Create ${type.toUpperCase()} ${createdName} (${vmid})` }
+          : undefined
+      );
     } catch (err: any) {
       toast(err.message, 'error');
     } finally {

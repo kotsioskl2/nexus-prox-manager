@@ -59,27 +59,27 @@ export function CpuMemoryChart({
               <stop offset="100%" stopColor="#10b981" stopOpacity={0} />
             </linearGradient>
           </defs>
-          <CartesianGrid stroke="rgba(148,163,184,0.10)" strokeDasharray="3 3" vertical={false} />
+          <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
           <XAxis
             dataKey="label"
-            tick={{ fill: '#7e8fa6', fontSize: 11 }}
+            tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
             axisLine={false}
             tickLine={false}
             minTickGap={38}
           />
           <YAxis
             domain={[0, 100]}
-            tick={{ fill: '#7e8fa6', fontSize: 11 }}
+            tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
             axisLine={false}
             tickLine={false}
             tickFormatter={(v) => `${v}%`}
           />
           <Tooltip
             contentStyle={{
-              backgroundColor: '#111827',
-              border: '1px solid rgba(255,255,255,0.12)',
+              backgroundColor: 'var(--panel)',
+              border: '1px solid var(--border-strong)',
               borderRadius: '10px',
-              color: '#f1f5f9',
+              color: 'var(--text)',
               fontSize: '12px',
             }}
             formatter={(value: any, name: any) => [`${value ?? '—'}%`, name === 'cpu' ? 'CPU' : 'Memory']}
@@ -127,26 +127,26 @@ export function StorageAreaChart({
               <stop offset="100%" stopColor="#f59e0b" stopOpacity={0} />
             </linearGradient>
           </defs>
-          <CartesianGrid stroke="rgba(148,163,184,0.10)" strokeDasharray="3 3" vertical={false} />
+          <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
           <XAxis
             dataKey="label"
-            tick={{ fill: '#7e8fa6', fontSize: 11 }}
+            tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
             axisLine={false}
             tickLine={false}
             minTickGap={38}
           />
           <YAxis
-            tick={{ fill: '#7e8fa6', fontSize: 11 }}
+            tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
             axisLine={false}
             tickLine={false}
             tickFormatter={(v) => formatBytes(v, 0)}
           />
           <Tooltip
             contentStyle={{
-              backgroundColor: '#111827',
-              border: '1px solid rgba(255,255,255,0.12)',
+              backgroundColor: 'var(--panel)',
+              border: '1px solid var(--border-strong)',
               borderRadius: '10px',
-              color: '#f1f5f9',
+              color: 'var(--text)',
               fontSize: '12px',
             }}
             formatter={(value: any) => [formatBytes(value), 'Used']}

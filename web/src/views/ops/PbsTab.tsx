@@ -3,6 +3,7 @@ import { Shield } from 'lucide-react';
 import { api } from '../../lib/api';
 import { formatBytes, formatDateTime, pct } from '../../lib/format';
 import { Badge, Button, Card, CardHeader, Drawer, EmptyState, Field, Meter } from '../../components/ui';
+import { TaskMonitor } from '../../components/TaskMonitor';
 import type { ConfirmOptions, ProxmoxResource } from '../../types';
 
 export function PbsTab({
@@ -23,6 +24,7 @@ export function PbsTab({
   const [destNode, setDestNode] = useState(nodes[0] || '');
   const [newVmid, setNewVmid] = useState('');
   const [targetStorage, setTargetStorage] = useState('');
+  const [activeTask, setActiveTask] = useState<{ node: string; upid: string; title: string } | null>(null);
 
   if (!pbs?.configured) {
     return (
@@ -80,7 +82,7 @@ export function PbsTab({
     });
     if (res !== phrase) return;
     try {
-      await api('/api/pbs/restore', {
+      const restoreRes = await api<any>('/api/pbs/restore', {
         method: 'POST',
         body: JSON.stringify({
           node: destNode || nodes[0],
@@ -94,6 +96,9 @@ export function PbsTab({
           confirmation: phrase,
         }),
       });
+      if (restoreRes.task) {
+        setActiveTask({ node: restoreRes.node || destNode || nodes[0], upid: restoreRes.task, title: `PBS restore → guest ${id}` });
+      }
       toast(`PBS restore task accepted for guest ${id}.`);
       setNewVmid('');
     } catch (err: any) {
@@ -196,6 +201,15 @@ export function PbsTab({
           </Field>
         </form>
       </Card>
+
+      {activeTask && (
+        <TaskMonitor
+          node={activeTask.node}
+          upid={activeTask.upid}
+          title={activeTask.title}
+          onClose={() => setActiveTask(null)}
+        />
+      )}
 
       <Drawer open={Boolean(taskLog)} onClose={() => setTaskLog(null)} eyebrow="PBS Task Log" title={taskLog?.title || ''}>
         <div className="space-y-3">

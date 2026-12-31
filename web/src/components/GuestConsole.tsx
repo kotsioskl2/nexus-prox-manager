@@ -290,9 +290,7 @@ export function QemuVncConsole({
         setMessage('Graphical VM console is simulated only in live mode.');
         return;
       }
-      const noVncUrl = 'https://cdn.jsdelivr.net/npm/@novnc/novnc@1.6.0/core/rfb.js';
-      const mod: any = await import(/* @vite-ignore */ noVncUrl);
-      const RFB = mod.default;
+      const { default: RFB } = await import('@novnc/novnc');
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const rfb = new RFB(screenRef.current, `${proto}//${window.location.host}${session.wsPath}`, {
         credentials: { password: session.password },

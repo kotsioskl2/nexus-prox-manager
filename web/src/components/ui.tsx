@@ -52,11 +52,11 @@ export function Badge({
   children: React.ReactNode;
 }) {
   const tones = {
-    slate: 'bg-slate-500/12 text-[var(--text-muted)] border-slate-400/20',
-    cyan: 'bg-cyan-400/12 text-cyan-300 border-cyan-400/25',
-    green: 'bg-emerald-400/12 text-emerald-300 border-emerald-400/25',
-    amber: 'bg-amber-400/12 text-amber-300 border-amber-400/25',
-    red: 'bg-rose-400/12 text-rose-300 border-rose-400/25',
+    slate: 'bg-slate-500/12 text-[var(--text-muted)] border-slate-400/25',
+    cyan: 'bg-cyan-500/12 text-[var(--badge-cyan)] border-cyan-500/30',
+    green: 'bg-emerald-500/12 text-[var(--badge-green)] border-emerald-500/30',
+    amber: 'bg-amber-500/12 text-[var(--badge-amber)] border-amber-500/30',
+    red: 'bg-rose-500/12 text-[var(--badge-red)] border-rose-500/30',
   };
   return (
     <span
