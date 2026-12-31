@@ -18,6 +18,7 @@ else
   if [[ ! "$REMOTE_DIR" =~ ^[A-Za-z0-9._/-]+$ || "$REMOTE_DIR" =~ (^|/)\.\.?(/|$) ]]; then
     echo "Remote directory must be a safe absolute path or a simple relative path under the SSH user's home directory."; exit 2
   fi
+  # shellcheck disable=SC2088
   REMOTE_DISPLAY="~/$REMOTE_DIR"
   REMOTE_PATH_EXPR="\"\$HOME/${REMOTE_DIR}\""
 fi

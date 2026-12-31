@@ -75,6 +75,7 @@ echo
 if [[ -z "$PVE_TOKEN_SECRET" ]]; then echo "Proxmox API token secret cannot be empty."; exit 1; fi
 read -r -p "Proxmox CA certificate path (optional, for self-signed/private CA): " PVE_CA_HOST_PATH
 if [[ -n "$PVE_CA_HOST_PATH" ]]; then
+  # shellcheck disable=SC2088
   if [[ "$PVE_CA_HOST_PATH" == "~/"* ]]; then PVE_CA_HOST_PATH="${HOME}/${PVE_CA_HOST_PATH#~/}"; fi
   [[ -f "$PVE_CA_HOST_PATH" ]] || { echo "CA certificate file not found: $PVE_CA_HOST_PATH"; exit 1; }
   PVE_CA_HOST_PATH="$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$PVE_CA_HOST_PATH")"

@@ -13,9 +13,7 @@ cleanup_tmp() {
 }
 trap cleanup_tmp EXIT
 
-for command in docker; do
-  command -v "$command" >/dev/null 2>&1 || { echo "ERROR: $command is not installed or not in PATH."; exit 1; }
-done
+command -v docker >/dev/null 2>&1 || { echo "ERROR: docker is not installed or not in PATH."; exit 1; }
 docker compose version >/dev/null 2>&1 || { echo "ERROR: Docker Compose v2 plugin is required."; exit 1; }
 
 if [[ ! -f .env ]]; then cp .env.example .env; echo "Created .env with safe demo-mode defaults. Run ./install.sh to configure live Proxmox access."; fi
@@ -170,7 +168,7 @@ case "${1:-start}" in
       echo "ERROR: COMPOSE_PROJECTS_ROOT must be a simple absolute path without . or .. segments (letters, numbers, dot, underscore, slash or hyphen)."
       exit 1
     fi
-    (umask 022 && mkdir -m 0755 -p -- "$PROJECTS_ROOT")
+    (umask 022 && mkdir -p -- "$PROJECTS_ROOT" && chmod 0755 -- "$PROJECTS_ROOT")
     warn_if_unreadable_by_node "$PROJECTS_ROOT" "Compose projects root" "chmod 0755"
     set_env COMPOSE_PROJECTS_ROOT "$PROJECTS_ROOT"
     echo "Enabling optional Docker Engine and Compose control with socket group ID $SOCKET_GID."

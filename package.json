@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "APP_MODE=demo node --watch src/server.js",
-    "test": "node --test",
+    "test": "node --test tests/*.test.js",
     "hash-password": "node src/password.js"
   },
   "engines": {

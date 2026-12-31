@@ -154,7 +154,7 @@ for item in "${SRC_DIR}"/*; do
         rm -rf "$STAGING_DIR"
         cp -R "$item" "$STAGING_DIR"
         chmod -R a+rX "$STAGING_DIR"
-        rm -rf "${INSTALL_DIR}/${base}"
+        rm -rf "${INSTALL_DIR:?}/${base:?}"
         mv "$STAGING_DIR" "${INSTALL_DIR}/${base}"
         STAGING_DIR=""
         ;;
