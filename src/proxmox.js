@@ -271,7 +271,10 @@ export function buildGuestTermproxyRequest({ pveUrl, node, type, vmid, name = ''
 
 /** Start a short-lived Proxmox terminal proxy for one explicitly selected guest. */
 export async function createGuestTermproxy({ node, type, vmid, name = '', serial = '' }) {
-  const request = buildGuestTermproxyRequest({ pveUrl: config.pveUrl, node, type, vmid, name, serial });
+  const safeNode = safeNodeName(node);
+  const safeType = safeResourceType(type);
+  const safeId = safeVmid(vmid);
+  const request = buildGuestTermproxyRequest({ pveUrl: config.pveUrl, node: safeNode, type: safeType, vmid: safeId, name, serial });
   const data = await pveRequest(request.path, request.options);
   const port = Number(data?.port);
   const user = String(data?.user || '');
@@ -279,7 +282,7 @@ export async function createGuestTermproxy({ node, type, vmid, name = '', serial
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[A-Za-z0-9._@!+-]{1,128}$/.test(user) || !ticket || ticket.length > 2048) {
     throw new Error('Proxmox returned an incomplete guest terminal session.');
   }
-  return { node, type: safeType, vmid: safeId, port, user, ticket };
+  return { node: decodeURIComponent(safeNode), type: safeType, vmid: safeId, port, user, ticket };
 }
 
 /** Build and validate the Proxmox graphical VM VNC proxy request. */
