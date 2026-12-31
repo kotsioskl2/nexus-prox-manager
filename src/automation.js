@@ -1,0 +1,289 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+const dataDir = process.env.NEXUS_DATA_DIR || '/data';
+const policyFile = path.join(dataDir, 'backup-policies.json');
+const metricFile = path.join(dataDir, 'metrics.jsonl');
+const alertStateFile = path.join(dataDir, 'alert-state.json');
+const alertHistoryFile = path.join(dataDir, 'alerts.json');
+const maintenanceWindowFile = path.join(dataDir, 'maintenance-windows.json');
+const memoryPolicies = [];
+const memoryMetrics = [];
+const lastAlertState = new Map();
+const memoryAlerts = [];
+const memoryMaintenanceWindows = [];
+
+function ensureDir() { fs.mkdirSync(dataDir, { recursive: true }); }
+function readPolicies() {
+  try { const parsed = JSON.parse(fs.readFileSync(policyFile, 'utf8')); return Array.isArray(parsed) ? parsed : []; }
+  catch { return [...memoryPolicies]; }
+}
+function writePolicies(items) {
+  memoryPolicies.splice(0, memoryPolicies.length, ...items);
+  try { ensureDir(); const tmp = `${policyFile}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(items, null, 2), { mode: 0o600 }); fs.renameSync(tmp, policyFile); } catch { /* in-memory fallback for demo/read-only runs */ }
+}
+function safeId(value) { return typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value); }
+
+function readMaintenanceWindows() {
+  try { const parsed = JSON.parse(fs.readFileSync(maintenanceWindowFile, 'utf8')); return Array.isArray(parsed) ? parsed : []; }
+  catch { return [...memoryMaintenanceWindows]; }
+}
+function writeMaintenanceWindows(items) {
+  memoryMaintenanceWindows.splice(0, memoryMaintenanceWindows.length, ...items);
+  try { ensureDir(); const tmp = `${maintenanceWindowFile}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(items, null, 2), { mode: 0o600 }); fs.renameSync(tmp, maintenanceWindowFile); }
+  catch { /* in-memory fallback for demo/read-only runs */ }
+}
+
+export function validateMaintenanceWindow(input, now = Date.now()) {
+  if (!input || typeof input !== 'object') throw new Error('A maintenance window object is required.');
+  const node = String(input.node || '');
+  if (!/^[a-zA-Z0-9._-]{1,64}$/.test(node)) throw new Error('Invalid Proxmox node name.');
+  const label = String(input.label || '').trim().slice(0, 64);
+  if (!label) throw new Error('Maintenance window name cannot be empty.');
+  const start = Date.parse(input.startAt || '');
+  if (!Number.isFinite(start)) throw new Error('Choose a valid maintenance date and time.');
+  if (start < now - 5 * 60_000 || start > now + 366 * 24 * 60 * 60_000) throw new Error('Maintenance start must be within the next 12 months.');
+  const durationMinutes = Number(input.durationMinutes ?? 60);
+  if (!Number.isInteger(durationMinutes) || durationMinutes < 15 || durationMinutes > 1440) throw new Error('Duration must be between 15 minutes and 24 hours.');
+  const notes = String(input.notes || '').trim().slice(0, 300);
+  return { node, label, startAt: new Date(start).toISOString(), durationMinutes, notes };
+}
+
+export function listMaintenanceWindows() {
+  return readMaintenanceWindows().sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt));
+}
+
+export function createMaintenanceWindow(input, now = Date.now()) {
+  const clean = validateMaintenanceWindow(input, now);
+  const items = readMaintenanceWindows();
+  const window = { id: crypto.randomUUID(), ...clean, status: 'scheduled', createdAt: new Date(now).toISOString(), reminderSentAt: null };
+  items.push(window);
+  writeMaintenanceWindows(items);
+  return window;
+}
+
+export function updateMaintenanceWindow(id, patch = {}) {
+  if (!safeId(id)) throw new Error('Invalid maintenance window ID.');
+  const items = readMaintenanceWindows();
+  const index = items.findIndex(item => item.id === id);
+  if (index < 0) throw new Error('Maintenance window not found.');
+  const status = String(patch.status || '');
+  if (!['scheduled', 'completed', 'cancelled'].includes(status)) throw new Error('Status must be scheduled, completed or cancelled.');
+  items[index] = { ...items[index], status, ...(status === 'scheduled' ? { reminderSentAt: null } : {}) };
+  writeMaintenanceWindows(items);
+  return items[index];
+}
+
+export function deleteMaintenanceWindow(id) {
+  if (!safeId(id)) throw new Error('Invalid maintenance window ID.');
+  const items = readMaintenanceWindows();
+  const next = items.filter(item => item.id !== id);
+  if (next.length === items.length) throw new Error('Maintenance window not found.');
+  writeMaintenanceWindows(next);
+  return true;
+}
+
+export async function runDueMaintenanceReminders({ now = new Date(), leadMinutes = 30, notify = async () => {} } = {}) {
+  const items = readMaintenanceWindows();
+  const results = [];
+  let changed = false;
+  for (const window of items) {
+    if (window.status !== 'scheduled' || window.reminderSentAt) continue;
+    const delta = Date.parse(window.startAt) - now.getTime();
+    const insideWindow = delta <= leadMinutes * 60_000 && delta >= -window.durationMinutes * 60_000;
+    if (!insideWindow) continue;
+    const event = {
+      type: 'maintenance-window-upcoming',
+      windowId: window.id,
+      label: window.label,
+      node: window.node,
+      startAt: window.startAt,
+      durationMinutes: window.durationMinutes,
+      notes: window.notes,
+      lateReminder: delta < 0,
+      at: now.toISOString(),
+    };
+    try {
+      await notify(event);
+      window.reminderSentAt = now.toISOString();
+      changed = true;
+      results.push({ id: window.id, sent: true, late: delta < 0 });
+    } catch (error) {
+      results.push({ id: window.id, sent: false, error: String(error.message || error).slice(0, 180) });
+    }
+  }
+  if (changed) writeMaintenanceWindows(items);
+  return results;
+}
+
+export function validateBackupPolicy(input) {
+  if (!input || typeof input !== 'object') throw new Error('A backup policy object is required.');
+  const node = String(input.node || '');
+  if (!/^[a-zA-Z0-9._-]{1,64}$/.test(node)) throw new Error('Invalid Proxmox node name.');
+  const vmid = Number(input.vmid);
+  if (!Number.isInteger(vmid) || vmid < 100 || vmid > 999999999) throw new Error('Guest ID must be an integer of at least 100.');
+  const storage = String(input.storage || '');
+  if (!/^[a-zA-Z0-9._-]{1,64}$/.test(storage)) throw new Error('Invalid backup storage identifier.');
+  const mode = input.mode || 'snapshot';
+  if (!['snapshot', 'suspend', 'stop'].includes(mode)) throw new Error('Invalid backup mode.');
+  if (mode === 'stop' && input.allowStopMode !== true) throw new Error('Stop-mode scheduled backups require explicit allowStopMode=true.');
+  const time = String(input.time || '');
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('Schedule time must use HH:MM (24-hour clock).');
+  const days = [...new Set((Array.isArray(input.days) ? input.days : []).map(Number))].sort();
+  if (!days.length || days.some(day => !Number.isInteger(day) || day < 0 || day > 6)) throw new Error('Choose at least one weekday (0=Sunday through 6=Saturday).');
+  const label = String(input.label || `Guest ${vmid}`).trim().slice(0, 64);
+  if (!label) throw new Error('Policy label cannot be empty.');
+  return { node, vmid, storage, mode, time, days, label, enabled: input.enabled !== false };
+}
+export function listBackupPolicies() { return readPolicies(); }
+export function createBackupPolicy(input) {
+  const clean = validateBackupPolicy(input);
+  const items = readPolicies();
+  const policy = { id: crypto.randomUUID(), ...clean, createdAt: new Date().toISOString(), lastRunKey: null, lastRunAt: null, lastResult: null };
+  items.push(policy); writePolicies(items); return policy;
+}
+export function deleteBackupPolicy(id) {
+  if (!safeId(id)) throw new Error('Invalid backup policy ID.');
+  const items = readPolicies(); const next = items.filter(item => item.id !== id);
+  if (next.length === items.length) throw new Error('Backup policy not found.');
+  writePolicies(next); return true;
+}
+export function updateBackupPolicy(id, patch) {
+  if (!safeId(id)) throw new Error('Invalid backup policy ID.');
+  const items = readPolicies(); const index = items.findIndex(item => item.id === id);
+  if (index < 0) throw new Error('Backup policy not found.');
+  const clean = validateBackupPolicy({ ...items[index], ...patch });
+  items[index] = { ...items[index], ...clean, id, lastRunKey: items[index].lastRunKey, lastRunAt: items[index].lastRunAt, lastResult: items[index].lastResult };
+  writePolicies(items); return items[index];
+}
+export function recordMetric({ at = new Date().toISOString(), node, cpu, memoryPercent, memoryUsed, memoryTotal, uptime }) {
+  const sample = { at, node: String(node || '').slice(0, 64), cpu: clamp(cpu), memoryPercent: clamp(memoryPercent), memoryUsed: finite(memoryUsed), memoryTotal: finite(memoryTotal), uptime: finite(uptime) };
+  memoryMetrics.push(sample); if (memoryMetrics.length > 2000) memoryMetrics.shift();
+  try {
+    ensureDir();
+    fs.appendFileSync(metricFile, `${JSON.stringify(sample)}\n`, { mode: 0o600 });
+    if (fs.statSync(metricFile).size > 1024 * 1024) {
+      const lines = fs.readFileSync(metricFile, 'utf8').split('\n').filter(Boolean).slice(-2000);
+      fs.writeFileSync(metricFile, `${lines.join('\n')}\n`, { mode: 0o600 });
+    }
+  } catch { /* optional persistence */ }
+  return sample;
+}
+function finite(value) { const n = Number(value); return Number.isFinite(n) && n >= 0 ? n : 0; }
+function clamp(value) { return Math.max(0, Math.min(100, finite(value))); }
+export function listMetrics({ hours = 24, limit = 500 } = {}) {
+  const cutoff = Date.now() - Math.max(1, Math.min(168, Number(hours) || 24)) * 3600000;
+  const max = Math.max(1, Math.min(2000, Number(limit) || 500));
+  let disk = [];
+  try { disk = fs.readFileSync(metricFile, 'utf8').split('\n').filter(Boolean).slice(-2000).map(line => JSON.parse(line)); } catch { /* no persisted samples yet */ }
+  const all = [...disk, ...memoryMetrics]; const seen = new Set();
+  return all.filter(item => { const key = `${item.at}|${item.node}`; if (seen.has(key)) return false; seen.add(key); return Date.parse(item.at) >= cutoff; }).slice(-max);
+}
+function readAlertState() {
+  try { return JSON.parse(fs.readFileSync(alertStateFile, 'utf8')) || {}; } catch { return {}; }
+}
+function writeAlertState(state) { try { ensureDir(); fs.writeFileSync(alertStateFile, JSON.stringify(state, null, 2), { mode: 0o600 }); } catch { /* best effort */ } }
+function readAlertHistory() {
+  try { const parsed = JSON.parse(fs.readFileSync(alertHistoryFile, 'utf8')); return Array.isArray(parsed) ? parsed : []; }
+  catch { return [...memoryAlerts]; }
+}
+function writeAlertHistory(alerts) {
+  memoryAlerts.splice(0, memoryAlerts.length, ...alerts);
+  try {
+    ensureDir();
+    const tmp = `${alertHistoryFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(alerts.slice(-500), null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, alertHistoryFile);
+  } catch { /* in-memory fallback for demo/read-only runs */ }
+}
+export function listAlerts(limit = 100) {
+  const disk = readAlertHistory();
+  const seen = new Set();
+  return [...disk, ...memoryAlerts].filter(item => {
+    if (!item?.id || seen.has(item.id)) return false;
+    seen.add(item.id); return true;
+  }).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, Math.max(1, Math.min(500, Number(limit) || 100)));
+}
+export function acknowledgeAlert(id, at = new Date().toISOString()) {
+  if (!safeId(id)) throw new Error('Invalid alert ID.');
+  const alerts = readAlertHistory();
+  const index = alerts.findIndex(item => item.id === id);
+  if (index < 0) throw new Error('Alert not found.');
+  if (!alerts[index].acknowledgedAt) alerts[index] = { ...alerts[index], acknowledgedAt: at };
+  writeAlertHistory(alerts);
+  return alerts[index];
+}
+export async function sendWebhook(url, event, fetchImpl = fetch) {
+  if (!url) return { sent: false, reason: 'Webhook URL is not configured.' };
+  let parsed; try { parsed = new URL(url); } catch { throw new Error('Webhook URL is invalid.'); }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new Error('Webhook URL must use HTTPS and must not contain embedded credentials.');
+  const response = await fetchImpl(parsed, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: 'NEXUS', ...event }), signal: AbortSignal.timeout(5000) });
+  if (!response.ok) throw new Error(`Webhook returned HTTP ${response.status}.`);
+  return { sent: true };
+}
+export async function evaluateThresholdAlerts({ node, cpu, memoryPercent, cpuThreshold = 90, memoryThreshold = 90, storageMetrics = [], storageThreshold = 90, webhookUrl = '', send = sendWebhook }) {
+  const state = readAlertState(); const events = [];
+  const checks = [
+    { metric: 'cpu', value: clamp(cpu), threshold: clamp(cpuThreshold), target: '' },
+    { metric: 'memory', value: clamp(memoryPercent), threshold: clamp(memoryThreshold), target: '' },
+  ];
+  for (const item of Array.isArray(storageMetrics) ? storageMetrics : []) {
+    const target = String(item?.target || '').trim().slice(0, 96);
+    const value = Number(item?.value);
+    if (!target || !Number.isFinite(value)) continue;
+    checks.push({ metric: 'storage', value: clamp(value), threshold: clamp(item.threshold ?? storageThreshold), target });
+  }
+  for (const check of checks) {
+    const { metric, value, threshold, target } = check;
+    const key = target ? `${node}:${metric}:${target}` : `${node}:${metric}`;
+    const above = value >= threshold; const wasAbove = Boolean(state[key]);
+    if (above && !wasAbove) {
+      const event = { id: crypto.randomUUID(), type: 'threshold-exceeded', node, metric, ...(target ? { target } : {}), value, threshold, severity: value >= 95 ? 'critical' : 'warning', at: new Date().toISOString(), acknowledgedAt: null, resolvedAt: null };
+      events.push(event);
+      const history = readAlertHistory();
+      history.push(event);
+      writeAlertHistory(history.slice(-500));
+      if (webhookUrl) await send(webhookUrl, { ...event, acknowledgedAt: undefined }).catch(() => {});
+    } else if (!above && wasAbove) {
+      const history = readAlertHistory();
+      const active = [...history].reverse().find(item => item.node === node && item.metric === metric && String(item.target || '') === target && !item.resolvedAt);
+      if (active) {
+        const index = history.findIndex(item => item.id === active.id);
+        if (index >= 0) {
+          history[index] = { ...history[index], resolvedAt: new Date().toISOString(), resolvedValue: value };
+          writeAlertHistory(history.slice(-500));
+          if (webhookUrl) await send(webhookUrl, { type: 'threshold-resolved', node, metric, ...(target ? { target } : {}), value, threshold, alertId: active.id, at: history[index].resolvedAt }).catch(() => {});
+        }
+      }
+    }
+    state[key] = above;
+  }
+  writeAlertState(state); return events;
+}
+
+export async function runDueBackupPolicies({ now = new Date(), runBackup, demo = false, notify = async () => {} } = {}) {
+  const items = readPolicies(); const day = now.getDay();
+  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const runKey = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${hhmm}`;
+  const results = [];
+  for (const policy of items) {
+    if (!policy.enabled || policy.time !== hhmm || !policy.days.includes(day) || policy.lastRunKey === runKey) continue;
+    policy.lastRunKey = runKey; policy.lastRunAt = now.toISOString(); policy.lastResult = 'running';
+    writePolicies(items);
+    try {
+      const result = demo ? { accepted: true, demo: true } : await runBackup({ node: policy.node, vmid: policy.vmid, storage: policy.storage, mode: policy.mode, compress: 'zstd' });
+      policy.lastResult = demo ? 'simulated' : 'accepted';
+      policy.lastTask = result?.task || null;
+      results.push({ id: policy.id, status: policy.lastResult, result });
+      await notify({ type: 'scheduled-backup-accepted', policy: policy.label, node: policy.node, vmid: policy.vmid, storage: policy.storage, demo });
+    } catch (error) {
+      policy.lastResult = `failed: ${String(error.message || error).slice(0, 180)}`;
+      policy.lastTask = null;
+      results.push({ id: policy.id, status: 'failed', error: policy.lastResult });
+      await notify({ type: 'scheduled-backup-failed', policy: policy.label, node: policy.node, vmid: policy.vmid, error: policy.lastResult, demo: false });
+    }
+    writePolicies(items);
+  }
+  return results;
+}

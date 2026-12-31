@@ -1,0 +1,39 @@
+name: NEXUS release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci
+      - name: Test
+        run: npm test
+      - name: Validate shell scripts
+        run: bash -n install.sh run.sh setup-live.sh publish-github.sh deploy-to-lxc.sh scripts/release-check.sh
+      - name: Package source archives
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist/nexus-server-manager
+          git archive HEAD | tar -x -C dist/nexus-server-manager
+          (cd dist/nexus-server-manager && zip -qr "../nexus-server-manager-${VERSION}.zip" .)
+          tar -C dist -czf "dist/nexus-server-manager-${VERSION}.tar.gz" nexus-server-manager
+          rm -rf dist/nexus-server-manager
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/nexus-server-manager-*.zip
+            dist/nexus-server-manager-*.tar.gz

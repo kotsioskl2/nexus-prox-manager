@@ -1,0 +1,16 @@
+{
+  "name": "nexus-server-manager",
+  "version": "2.14.0",
+  "private": true,
+  "description": "A lightweight, mobile-first Proxmox VE management dashboard",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "APP_MODE=demo node --watch src/server.js",
+    "test": "node --test",
+    "hash-password": "node src/password.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

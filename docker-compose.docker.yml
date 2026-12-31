@@ -1,0 +1,15 @@
+# Optional, high-privilege Docker Engine and Compose integration.
+# Enable only on a trusted private network and after reviewing docs-SECURITY.md.
+services:
+  nexus:
+    environment:
+      DOCKER_SOCKET_PATH: /var/run/docker.sock
+      COMPOSE_PROJECTS_ROOT: ${COMPOSE_PROJECTS_ROOT:-/opt/compose-projects}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: ${COMPOSE_PROJECTS_ROOT:-/opt/compose-projects}
+        target: ${COMPOSE_PROJECTS_ROOT:-/opt/compose-projects}
+        read_only: true
+    group_add:
+      - "${DOCKER_GID:?Set DOCKER_GID to the group ID that owns /var/run/docker.sock}"

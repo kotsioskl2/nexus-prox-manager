@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0f18">
+  <meta name="description" content="A mobile-first Proxmox homelab control centre with protected operational workflows.">
+  <title>NEXUS — Server Manager</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Main navigation">
+      <a class="brand" href="#overview" aria-label="NEXUS home">
+        <span class="brand-mark"><span></span><span></span><span></span></span>
+        <span class="brand-copy"><strong>NEXUS</strong><small>SERVER MANAGER</small></span>
+      </a>
+      <div class="side-label">WORKSPACE</div>
+      <nav class="side-nav">
+        <button class="nav-item active" data-view="overview"><span class="nav-icon">◫</span>Overview</button>
+        <button class="nav-item" data-view="compute"><span class="nav-icon">▦</span>VMs & Containers<span class="nav-count" id="nav-resource-count">—</span></button>
+        <button class="nav-item" data-view="docker"><span class="nav-icon">◈</span>Docker<span class="nav-count" id="nav-docker-count">—</span></button>
+        <button class="nav-item" data-view="storage"><span class="nav-icon">▤</span>Storage</button>
+        <button class="nav-item" data-view="activity"><span class="nav-icon">↗</span>Activity</button>
+        <button class="nav-item" data-view="operations"><span class="nav-icon">⌁</span>Operations</button>
+      </nav>
+      <div class="side-label service-label">YOUR SERVICES</div>
+      <nav class="side-nav">
+        <button class="nav-item" data-view="services"><span class="nav-icon">⌘</span>App launcher</button>
+        <button class="nav-item" id="game-manager-shortcut" type="button"><span class="nav-icon">🎮</span>Game Manager<span class="nav-count">↗</span></button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="node-mini">
+          <span class="pulse-dot" id="sidebar-dot"></span>
+          <div><strong id="sidebar-node-name">Proxmox node</strong><small id="sidebar-node-state">Connecting…</small></div>
+          <span class="node-menu">···</span>
+        </div>
+        <button class="nav-item settings-link" data-view="settings"><span class="nav-icon">⚙</span>Connection & Settings</button>
+        <div class="sidebar-foot">NEXUS <span>v2.14.0</span></div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div class="mobile-brand"><span class="brand-mark"><span></span><span></span><span></span></span><strong>NEXUS</strong></div>
+        <div class="breadcrumbs"><span>Workspace</span><b>/</b><strong id="breadcrumb-current">Overview</strong></div>
+        <div class="topbar-right">
+          <div class="connection-pill" id="connection-pill"><span class="pulse-dot"></span><span>Checking connection</span></div>
+          <button class="icon-button" id="refresh-button" aria-label="Refresh data" title="Refresh">↻</button>
+          <button class="avatar" id="user-avatar" title="Signed in">A</button>
+        </div>
+      </header>
+
+      <section class="page-view active" id="view-overview">
+        <div class="page-heading">
+          <div><div class="eyebrow">YOUR HOMELAB AT A GLANCE</div><h1>Overview<span class="heading-period">.</span></h1><p class="muted" id="welcome-subtitle">Here’s what’s happening across your server.</p></div>
+          <div class="heading-actions"><span class="updated-label" id="updated-at">Waiting for data</span><button class="primary-button" data-view="compute"><span>＋</span> Manage resources</button></div>
+        </div>
+        <div class="demo-banner" id="demo-banner"><span class="demo-icon">✳</span><div><strong>Preview mode</strong><span>Sample homelab data is shown. Connect your Proxmox API token to enable live monitoring and controls.</span></div><button data-view="settings">Configure <span>→</span></button></div>
+
+        <div class="metric-grid" id="metric-grid">
+          <article class="metric-card"><div class="metric-top"><span>PROCESSOR</span><span class="metric-symbol">⌁</span></div><div class="metric-main"><strong id="cpu-value">—</strong><span>CPU usage</span></div><div class="meter"><i id="cpu-meter"></i></div><div class="metric-bottom"><span id="cpu-detail">—</span><span class="metric-trend" id="cpu-state">NODE</span></div></article>
+          <article class="metric-card"><div class="metric-top"><span>MEMORY</span><span class="metric-symbol">▥</span></div><div class="metric-main"><strong id="memory-value">—</strong><span>RAM in use</span></div><div class="meter"><i id="memory-meter"></i></div><div class="metric-bottom"><span id="memory-detail">—</span><span class="metric-trend">RAM</span></div></article>
+          <article class="metric-card"><div class="metric-top"><span>STORAGE</span><span class="metric-symbol">▤</span></div><div class="metric-main"><strong id="storage-value">—</strong><span>Primary data pool</span></div><div class="meter"><i id="storage-meter"></i></div><div class="metric-bottom"><span id="storage-detail">—</span><span class="metric-trend">DISK</span></div></article>
+          <article class="metric-card"><div class="metric-top"><span>UPTIME</span><span class="metric-symbol">◷</span></div><div class="metric-main"><strong id="uptime-value">—</strong><span>Node availability</span></div><div class="uptime-track"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="metric-bottom"><span id="uptime-detail">Single-node setup</span><span class="metric-trend">HOST</span></div></article>
+        </div>
+
+        <section class="panel node-health-panel"><div class="panel-heading"><div><div class="eyebrow">CLUSTER STATUS</div><h3>Node health</h3></div><span class="table-count" id="node-health-count">— nodes</span></div><div class="node-health-grid" id="node-health-grid"><div class="empty-state">Loading node status…</div></div></section>
+
+        <section class="panel performance-panel"><div class="panel-heading"><div><div class="eyebrow">HISTORICAL MONITORING</div><h3>Performance history</h3></div><div class="performance-controls"><select id="performance-node" aria-label="Monitoring node"></select><div class="segmented performance-ranges" role="group" aria-label="History timeframe"><button type="button" class="selected" data-rrd-timeframe="hour">1h</button><button type="button" data-rrd-timeframe="day">24h</button><button type="button" data-rrd-timeframe="week">7d</button><button type="button" data-rrd-timeframe="month">30d</button><button type="button" data-rrd-timeframe="year">1y</button></div></div></div><div class="performance-legend"><span><i class="legend-cpu"></i> CPU</span><span><i class="legend-memory"></i> Memory</span><small id="performance-updated">Waiting for history…</small></div><div id="performance-chart" class="performance-chart"><div class="empty-state">Loading Proxmox RRD history…</div></div><div class="performance-summary" id="performance-summary"></div></section>
+
+        <div class="section-heading"><div><div class="eyebrow">VIRTUALIZATION</div><h2>Compute resources</h2></div><button class="text-button" data-view="compute">View all resources <span>→</span></button></div>
+        <div class="compute-summary-grid">
+          <article class="summary-card"><div class="summary-icon vm-icon">▦</div><div><span class="summary-label">Virtual machines</span><strong id="vm-count">—</strong><small id="vm-running">—</small></div><div class="summary-visual vm-visual"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></article>
+          <article class="summary-card"><div class="summary-icon ct-icon">⬡</div><div><span class="summary-label">LXC containers</span><strong id="ct-count">—</strong><small id="ct-running">—</small></div><div class="summary-visual ct-visual"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></article>
+        </div>
+
+        <div class="section-heading resource-heading"><div><div class="eyebrow">QUICK ACCESS</div><h2>Running resources</h2></div><span class="live-label"><i></i> <span id="running-label">LIVE STATUS</span></span></div>
+        <div class="resource-list" id="overview-resources"><div class="skeleton-row"></div><div class="skeleton-row"></div><div class="skeleton-row"></div></div>
+
+        <div class="bottom-grid">
+          <section class="panel storage-panel"><div class="panel-heading"><div><div class="eyebrow">CAPACITY</div><h3>Storage pools</h3></div><button class="subtle-icon" data-view="storage">↗</button></div><div id="overview-storage" class="storage-compact-list"><div class="skeleton-row"></div></div></section>
+          <section class="panel activity-panel"><div class="panel-heading"><div><div class="eyebrow">RECENT EVENTS</div><h3>Latest activity</h3></div><button class="text-button compact" data-view="activity">See all <span>→</span></button></div><div id="overview-activity" class="activity-compact-list"><div class="skeleton-row"></div></div></section>
+        </div>
+      </section>
+
+      <section class="page-view" id="view-compute">
+        <div class="page-heading"><div><div class="eyebrow">VIRTUALIZATION</div><h1>Compute<span class="heading-period">.</span></h1><p class="muted">Manage your virtual machines and LXC containers.</p></div><div class="heading-actions"><span class="updated-label" id="compute-updated">—</span><button class="outline-button" id="compute-refresh">↻ Refresh</button></div></div>
+        <div class="filter-row"><div class="segmented"><button class="selected" data-filter="all">All resources</button><button data-filter="qemu">VMs</button><button data-filter="lxc">Containers</button></div><div class="resource-total" id="resource-total">— resources</div></div>
+        <div class="resource-grid" id="all-resources"><div class="skeleton-card"></div><div class="skeleton-card"></div></div>
+        <section class="panel provisioning-panel">
+          <div class="panel-heading"><div><div class="eyebrow">NEW GUEST</div><h3>Create a virtual machine or LXC</h3></div><span class="secure-badge">Validated against Proxmox inventory</span></div>
+          <p class="muted">NEXUS checks that the VM ID is unused and that the selected storage, bridge, ISO or template exists before submitting the creation task. New guests are created stopped.</p>
+          <form id="guest-create-form" class="ops-form provisioning-form">
+            <label>Proxmox node<select id="create-node" required></select></label>
+            <label>Guest type<select id="create-type"><option value="qemu">Virtual machine (QEMU)</option><option value="lxc">LXC container</option></select></label>
+            <label>VM / CT ID<input id="create-vmid" type="number" min="100" max="999999999" step="1" required></label>
+            <label>Name<input id="create-name" maxlength="63" pattern="[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?" placeholder="debian-lab" required></label>
+            <label>CPU cores<input id="create-cores" type="number" min="1" max="32" value="2" required></label>
+            <label>Memory (MB)<input id="create-memory" type="number" min="128" max="131072" value="2048" required></label>
+            <label>Disk size (GB)<input id="create-disk" type="number" min="2" max="4096" value="32" required></label>
+            <label>Target storage<select id="create-storage" required></select></label>
+            <label>Network bridge<select id="create-bridge" required></select></label>
+            <label data-type-only="qemu">Operating system type<select id="create-ostype"><option value="l26">Linux 2.6+ / modern Linux</option><option value="win11">Windows 11</option><option value="win10">Windows 10 / Server</option><option value="other">Other</option></select></label>
+            <label data-type-only="qemu">Installation ISO<select id="create-iso" required></select></label>
+            <label data-type-only="lxc" hidden>Container template<select id="create-template" required></select></label>
+            <label data-type-only="lxc" hidden>Swap (MB)<input id="create-swap" type="number" min="0" max="16384" value="512"></label>
+            <label data-type-only="lxc" hidden>Initial root password<input id="create-root-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" placeholder="At least 12 characters"></label>
+            <label data-type-only="lxc" hidden>SSH public keys (optional)<textarea id="create-ssh-keys" rows="3" maxlength="8192" placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... laptop-key"></textarea></label>
+            <button class="primary-button" type="submit">Create guest <span>→</span></button>
+          </form>
+          <section class="provisioning-capacity" aria-live="polite" aria-label="Live capacity estimate">
+            <div class="capacity-heading"><div><div class="eyebrow">PRE-CREATION CHECK</div><h4>Resource capacity preview</h4></div><span class="capacity-live-dot">LIVE INVENTORY</span></div>
+            <div class="capacity-metrics" id="provisioning-capacity-metrics"><div><small>HOST RAM FREE</small><strong>Loading…</strong><span>Current node status</span></div><div><small>GUEST RAM COMMITMENTS</small><strong>Loading…</strong><span>Includes stopped guests</span></div><div><small>VCPU COMMITMENTS</small><strong>Loading…</strong><span>Against physical threads</span></div><div><small>STORAGE AFTER DISK</small><strong>Loading…</strong><span>Select a target storage</span></div></div>
+            <div class="capacity-notes" id="provisioning-capacity-notes">Capacity is advisory; the final allocation is validated by Proxmox.</div>
+          </section>
+          <p class="setting-feedback" id="provisioning-feedback">Loading available nodes, storage and install media…</p>
+          <p class="setting-feedback">LXC root passwords and SSH keys are sent directly to Proxmox for initial access setup and are not saved by NEXUS. Provide at least one of them. QEMU OS installation is completed manually from its attached ISO.</p>
+        </section>
+      </section>
+
+      <section class="page-view" id="view-storage">
+        <div class="page-heading"><div><div class="eyebrow">CAPACITY & DISKS</div><h1>Storage<span class="heading-period">.</span></h1><p class="muted">Monitor pool capacity and available space.</p></div><div class="heading-actions"><span class="updated-label" id="storage-updated">—</span></div></div>
+        <div class="storage-hero-grid" id="storage-grid"><div class="skeleton-card"></div></div>
+        <section class="panel storage-history-panel">
+          <div class="panel-heading"><div><div class="eyebrow">CAPACITY INTELLIGENCE</div><h3>Storage history & runway</h3></div><div class="storage-history-controls"><select id="storage-target" aria-label="Storage pool"></select><div class="segmented performance-ranges" id="storage-ranges" role="group" aria-label="Storage history timeframe"><button type="button" data-storage-timeframe="hour">1h</button><button type="button" class="selected" data-storage-timeframe="day">24h</button><button type="button" data-storage-timeframe="week">7d</button><button type="button" data-storage-timeframe="month">30d</button><button type="button" data-storage-timeframe="year">1y</button></div></div></div>
+          <div class="storage-intelligence-stats"><article><small>USED</small><strong id="storage-history-used">—</strong><span id="storage-history-used-pct">—</span></article><article><small>FREE</small><strong id="storage-history-free">—</strong><span>Available capacity</span></article><article><small>TOTAL CAPACITY</small><strong id="storage-history-total">—</strong><span>Reported by Proxmox</span></article><article><small>ESTIMATED RUNWAY</small><strong id="storage-history-runway">—</strong><span id="storage-history-rate">Waiting for trend</span></article></div>
+          <div class="storage-history-legend"><span><i></i> Used capacity</span><small id="storage-history-updated">Waiting for storage history…</small></div>
+          <div id="storage-history-chart" class="storage-history-chart"><div class="empty-state">Choose a storage pool to load Proxmox RRD history.</div></div>
+          <p class="setting-feedback">Runway is a linear estimate from the selected Proxmox RRD window. It is not a prediction guarantee; snapshot growth, backups, cleanup and workload changes can move the result significantly.</p>
+        </section>
+        <div class="panel planned-drive-card" id="planned-drive-note"><div class="planned-drive-icon">◷</div><div><div class="eyebrow" id="planned-drive-eyebrow">PLANNED EXPANSION</div><h3 id="planned-drive-title">Seagate IronWolf Pro · 4 TB</h3><p id="planned-drive-copy">Prepared for installation, but not assumed to be active or mounted. Once Proxmox detects the drive, NEXUS will show it in physical disk inventory; it appears as a storage pool after you configure it in Proxmox.</p></div><span class="planned-drive-status" id="planned-drive-status">Awaiting detection</span></div>
+        <div class="panel storage-note"><div class="note-icon">ⓘ</div><div><strong>Storage safety</strong><p>NEXUS only reads storage metrics in this version. Disk formatting, wiping, resizing and mount changes are intentionally not exposed in the mobile dashboard.</p></div></div>
+      </section>
+
+      <section class="page-view" id="view-docker">
+        <div class="page-heading"><div><div class="eyebrow">CONTAINER OPERATIONS</div><h1>Docker<span class="heading-period">.</span></h1><p class="muted">Manage containers in your Docker LXC without entering the shell.</p></div><div class="heading-actions"><span class="updated-label" id="docker-updated">Not loaded</span><button class="outline-button" id="docker-refresh">↻ Refresh</button></div></div>
+        <div class="docker-status-banner" id="docker-status-banner"><span class="demo-icon">◈</span><div><strong>Docker integration is optional</strong><span>Enable the dedicated Docker socket connection in the deployment override to manage containers here.</span></div></div>
+        <div class="docker-summary-grid" id="docker-summary"><article class="panel docker-summary-card"><small>CONTAINERS</small><strong id="docker-total">—</strong><span>Discovered</span></article><article class="panel docker-summary-card"><small>RUNNING</small><strong id="docker-running">—</strong><span>Active workloads</span></article><article class="panel docker-summary-card"><small>STOPPED</small><strong id="docker-stopped">—</strong><span>Not running</span></article><article class="panel docker-summary-card"><small>COMPOSE PROJECTS</small><strong id="docker-projects">—</strong><span>Grouped by labels</span></article></div>
+        <div class="docker-tools-grid">
+          <section class="panel docker-tools-panel"><div class="panel-heading"><div><div class="eyebrow">STACK CONTROL</div><h3>Compose projects</h3></div><span class="table-count" id="compose-project-count">—</span></div><div id="docker-compose-projects" class="ops-list"><div class="empty-state">Compose projects have not been loaded.</div></div><div class="compose-history-block"><div class="eyebrow">RECENT UPDATE HISTORY</div><div id="docker-compose-history" class="ops-list"><div class="empty-state">No Compose updates recorded.</div></div></div><p class="setting-feedback">Update validates the Compose model, pulls configured images and recreates changed services. It does not remove volumes or orphan containers. Pull only downloads images; Up deploys; Down requires typed confirmation and removes project containers/network.</p></section>
+          <section class="panel docker-tools-panel"><div class="panel-heading"><div><div class="eyebrow">LOCAL IMAGE CACHE</div><h3>Docker images</h3></div><span class="table-count" id="docker-image-count">—</span></div><div id="docker-images" class="ops-list"><div class="empty-state">Docker images have not been loaded.</div></div></section>
+        </div>
+        <section class="panel maintenance-panel"><div class="panel-heading"><div><div class="eyebrow">READ-ONLY HOUSEKEEPING</div><h3>Docker maintenance centre</h3></div><span class="table-count" id="maintenance-updated">Not checked</span></div><div class="maintenance-summary" id="maintenance-summary"><div class="empty-state">Open Docker to generate a maintenance report.</div></div><div class="maintenance-recommendations" id="maintenance-recommendations"></div><p class="setting-feedback">Recommendations only. NEXUS does not automatically prune images, remove containers or delete volumes. Review workloads before cleaning anything.</p></section>
+        <section class="panel image-update-panel"><div class="panel-heading"><div><div class="eyebrow">REGISTRY COMPARISON · READ ONLY</div><h3>Image update check</h3></div><div class="image-update-actions"><span class="table-count" id="image-update-checked">Not checked</span><button class="outline-button" id="docker-image-updates-check" type="button">Check registry ↗</button></div></div><div class="image-update-summary" id="image-update-summary"><div class="empty-state">Check registries to compare local image digests with their published versions.</div></div><div class="image-update-list" id="image-update-list"></div><p class="setting-feedback">This compares registry digests; it does not pull, replace, restart or remove anything. Private registries may require credentials. Multi-platform digest differences are marked for manual review.</p></section>
+        <div class="docker-container-grid" id="docker-container-grid"><div class="empty-state">Open Docker to load container inventory.</div></div>
+        <section class="panel docker-inspector" id="docker-inspector" hidden><div class="panel-heading"><div><div class="eyebrow">CONTAINER OUTPUT</div><h3 id="docker-inspector-title">Container details</h3></div><button class="text-button" id="docker-inspector-close" type="button">Close ×</button></div><div id="docker-inspector-meta" class="docker-inspector-meta"></div><pre id="docker-logs-output" class="docker-log-output">Select Logs on a container to view its recent output.</pre><div id="docker-resource-editor" class="docker-resource-editor" hidden></div></section>
+        <div class="settings-info"><span class="settings-info-icon">ⓘ</span><p>Docker socket access is highly privileged: anyone who compromises a process with this socket can effectively gain control of the Docker LXC. Enable it only on a trusted private network, keep NEXUS authentication enabled in live mode, and do not expose this port to the public internet. NEXUS only exposes container start, graceful stop, restart, inspect and logs—not arbitrary exec or host shell access.</p></div>
+      </section>
+
+      <section class="page-view" id="view-activity">
+        <div class="page-heading"><div><div class="eyebrow">TASKS & OPERATIONS</div><h1>Activity<span class="heading-period">.</span></h1><p class="muted">Recent Proxmox tasks and management operations.</p></div><div class="heading-actions"><span class="updated-label" id="activity-updated">—</span></div></div>
+        <section class="panel activity-table-panel"><div class="panel-heading"><div><div class="eyebrow">TASK HISTORY</div><h3>Recent tasks</h3></div><span class="table-count" id="task-count">— records</span></div><div id="activity-table" class="activity-table-wrap"></div></section>
+        <section class="panel task-detail-panel" id="task-detail-panel" hidden><div class="panel-heading"><div><div class="eyebrow">PROXMOX TASK OUTPUT</div><h3 id="task-detail-title">Task details</h3></div><button class="text-button" id="task-detail-close" type="button">Close ×</button></div><div id="task-detail-status" class="docker-inspector-meta"></div><pre id="task-detail-log" class="docker-log-output"></pre></section>
+      </section>
+
+      <section class="page-view" id="view-operations">
+        <div class="page-heading"><div><div class="eyebrow">INFRASTRUCTURE CONTROL</div><h1>Operations<span class="heading-period">.</span></h1><p class="muted">Network and host-service inventory, protected snapshots, backups and an audit trail.</p></div><div class="heading-actions"><button class="outline-button" id="operations-refresh">↻ Refresh inventory</button></div></div>
+        <section class="panel cluster-health-panel">
+          <div class="panel-heading"><div><div class="eyebrow">CLUSTER STATE · READ ONLY</div><h3>Quorum, node membership & HA</h3></div><div class="host-maintenance-actions"><span class="table-count" id="cluster-health-updated">Not checked</span><button class="outline-button" id="cluster-health-refresh" type="button">↻ Refresh</button></div></div>
+          <div class="cluster-summary" id="cluster-summary"><div class="empty-state">Open Operations to inspect cluster membership and quorum.</div></div>
+          <div class="cluster-health-columns"><section><div class="eyebrow">CLUSTER NODES</div><div id="cluster-node-list" class="ops-list"><div class="empty-state">No cluster nodes loaded.</div></div></section><section><div class="eyebrow">HIGH AVAILABILITY RESOURCES</div><div id="cluster-ha-list" class="ops-list"><div class="empty-state">No HA resources loaded.</div></div></section></div>
+          <p class="setting-feedback" id="cluster-health-note">Read-only inventory. NEXUS does not migrate guests, fence nodes or change HA state.</p>
+        </section>
+        <section class="panel pbs-inventory-panel">
+          <div class="panel-heading"><div><div class="eyebrow">BACKUP SERVER · READ ONLY</div><h3>Proxmox Backup Server</h3></div><div class="host-maintenance-actions"><span class="table-count" id="pbs-updated">Not checked</span><button class="outline-button" id="pbs-refresh" type="button">↻ Refresh</button></div></div>
+          <div id="pbs-summary" class="pbs-summary"><div class="empty-state">Open Operations to inspect PBS datastores and backup verification state.</div></div>
+          <div class="pbs-columns">
+            <section><div class="eyebrow">DATASTORES</div><div id="pbs-datastore-list" class="ops-list"><div class="empty-state">No PBS datastores loaded.</div></div></section>
+            <section><div class="eyebrow">VERIFY JOB SCHEDULES</div><div id="pbs-verify-jobs" class="ops-list"><div class="empty-state">No PBS verification jobs loaded.</div></div></section>
+          </div>
+          <div class="pbs-columns">
+            <section><div class="eyebrow">LATEST BACKUP PER GUEST · FRESHNESS ONLY</div><div id="pbs-guest-backups" class="ops-list"><div class="empty-state">No guest backup records loaded.</div></div></section>
+            <section><div class="eyebrow">PVE GUEST COVERAGE CHECK · MATCH BY TYPE + ID</div><div id="pbs-coverage-list" class="ops-list"><div class="empty-state">Waiting for Proxmox and PBS inventory.</div></div></section>
+          </div>
+          <div class="pbs-columns pbs-lower-columns">
+            <section><div class="eyebrow">RECENT BACKUP / VERIFY TASKS</div><div id="pbs-task-list" class="ops-list"><div class="empty-state">No PBS tasks loaded.</div></div><div id="pbs-task-log" class="pbs-task-log" hidden></div></section>
+            <section><div class="eyebrow">BACKUP SNAPSHOT VERIFICATION</div><div id="pbs-snapshot-list" class="ops-list"><div class="empty-state">No PBS snapshots loaded.</div></div></section>
+          </div>
+          <section class="panel pbs-restore-panel">
+            <div class="panel-heading"><div><div class="eyebrow">RECOVERY WORKFLOW</div><h3>Restore PBS snapshot to a new guest</h3></div><span class="table-count">GUARDED ACTION</span></div>
+            <form id="pbs-restore-form" class="pbs-restore-form">
+              <label>Backup snapshot<select id="pbs-restore-snapshot" required><option value="">Load PBS inventory first</option></select></label>
+              <div class="form-grid"><label>Destination node<select id="pbs-restore-node" required><option value="">No Proxmox node</option></select></label><label>New guest ID<input id="pbs-restore-vmid" type="number" min="100" max="999999999" required placeholder="e.g. 300"></label></div>
+              <label>Target disk storage<select id="pbs-restore-storage"><option value="">Use Proxmox default</option></select></label>
+              <label>Confirmation phrase<input id="pbs-restore-confirmation" autocomplete="off" placeholder="RESTORE PBS 300" required></label>
+              <div class="setting-feedback" id="pbs-restore-feedback">Select a snapshot and destination. Existing guests cannot be overwritten. Failed-verification snapshots are blocked; unverified snapshots need an explicit extra confirmation phrase.</div>
+              <button class="primary-button" type="submit" id="pbs-restore-submit">Restore to new guest</button>
+            </form>
+            <section id="pbs-restore-monitor" class="pbs-restore-monitor" hidden aria-live="polite">
+              <div class="pbs-task-log-heading"><div><strong id="pbs-restore-monitor-title">Restore task</strong><small id="pbs-restore-monitor-meta">Waiting for task status…</small></div><span class="ops-tag" id="pbs-restore-monitor-state">QUEUED</span></div>
+              <pre id="pbs-restore-monitor-log" class="pbs-task-log-content">Waiting for Proxmox task output…</pre>
+            </section>
+          </section>
+          <p class="setting-feedback" id="pbs-note">Optional integration. Configure a separate read-only PBS API token in the NEXUS environment. NEXUS does not start verification jobs, prune or delete PBS backups. PBS restore is a separate, explicit PVE action.</p>
+        </section>
+        <div class="bottom-grid operations-grid">
+          <section class="panel"><div class="panel-heading"><div><div class="eyebrow">NETWORK</div><h3>Node interfaces</h3></div><span class="table-count" id="network-count">—</span></div><div id="network-list" class="ops-list"><div class="empty-state">Open Operations to load inventory.</div></div></section>
+          <section class="panel"><div class="panel-heading"><div><div class="eyebrow">PHYSICAL STORAGE</div><h3>Disks detected by Proxmox</h3></div><span class="table-count" id="disk-count">—</span></div><div id="physical-disks" class="ops-list"><div class="empty-state">Open Operations to load inventory.</div></div></section>
+          <section class="panel"><div class="panel-heading"><div><div class="eyebrow">SYSTEMD / PVE</div><h3>Host services</h3></div><span class="table-count" id="service-count">—</span></div><div id="host-services" class="ops-list"><div class="empty-state">Open Operations to load inventory.</div></div></section>
+        </div>
+        <section class="panel host-maintenance-panel">
+          <div class="panel-heading"><div><div class="eyebrow">HOST MAINTENANCE · READ ONLY</div><h3>Host package maintenance</h3></div><div class="host-maintenance-actions"><span class="table-count" id="host-maintenance-updated">Not checked</span><button class="outline-button" id="host-maintenance-refresh" type="button">↻ Refresh</button></div></div>
+          <div class="host-maintenance-summary" id="host-maintenance-summary"><div class="empty-state">Open Operations to check package, repository and APT history.</div></div>
+          <div class="host-maintenance-columns"><section><div class="eyebrow">AVAILABLE PACKAGES</div><div id="host-update-list" class="ops-list"><div class="empty-state">No update list loaded.</div></div></section><section><div class="eyebrow">APT REPOSITORIES</div><div id="host-repository-list" class="ops-list"><div class="empty-state">No repository list loaded.</div></div><div class="eyebrow host-history-heading">RECENT PACKAGE TRANSACTIONS</div><div id="host-apt-history" class="ops-list"><div class="empty-state">No APT history loaded.</div></div></section></div>
+          <p class="setting-feedback">NEXUS only reads package and repository information. It does not refresh APT indexes, install upgrades, or change repositories. Proxmox may require additional privileges to list available packages; permission errors are shown without requesting broader access.</p>
+        </section>
+        <section class="panel firewall-posture-panel">
+          <div class="panel-heading"><div><div class="eyebrow">SECURITY POSTURE · READ ONLY</div><h3>Firewall posture</h3></div><div class="host-maintenance-actions"><span class="table-count" id="firewall-updated">Not checked</span><button class="outline-button" id="firewall-refresh" type="button">↻ Refresh</button></div></div>
+          <div class="firewall-summary" id="firewall-summary"><div class="empty-state">Open Operations to inspect cluster and node firewall configuration.</div></div>
+          <div class="firewall-columns"><section><div class="eyebrow">CLUSTER FIREWALL RULES</div><div id="cluster-firewall-rules" class="ops-list"><div class="empty-state">No cluster rules loaded.</div></div></section><section><div class="eyebrow">NODE FIREWALL RULES</div><div id="node-firewall-rules" class="ops-list"><div class="empty-state">No node rules loaded.</div></div></section></div>
+          <p class="setting-feedback">This shows configured rules and policies only; it is not a live packet test. NEXUS does not enable, disable, create, edit or delete firewall rules. A missing permission is shown separately from a firewall that is disabled.</p>
+        </section>
+        <section class="panel sdn-inventory-panel">
+          <div class="panel-heading"><div><div class="eyebrow">SOFTWARE-DEFINED NETWORKING · READ ONLY</div><h3>SDN zones & virtual networks</h3></div><div class="host-maintenance-actions"><span class="table-count" id="sdn-updated">Not checked</span><button class="outline-button" id="sdn-refresh" type="button">↻ Refresh</button></div></div>
+          <div class="sdn-summary" id="sdn-summary"><div class="empty-state">Open Operations to inspect Proxmox SDN zones and VNets.</div></div>
+          <div class="sdn-columns"><section><div class="eyebrow">SDN ZONES</div><div id="sdn-zone-list" class="ops-list"><div class="empty-state">No SDN zones loaded.</div></div></section><section><div class="eyebrow">VIRTUAL NETWORKS</div><div id="sdn-vnet-list" class="ops-list"><div class="empty-state">No VNets loaded.</div></div></section></div>
+          <p class="setting-feedback" id="sdn-errors">Read-only inventory. NEXUS does not create, edit or apply SDN configuration.</p>
+        </section>
+        <div class="bottom-grid operations-grid operations-forms">
+          <section class="panel settings-panel"><div class="eyebrow">RECOVERY POINT</div><h3>Create guest snapshot</h3><p class="muted">Creates a Proxmox snapshot. Choose a running or stopped guest and a unique snapshot name.</p><form id="snapshot-form" class="ops-form"><label>Guest<select id="snapshot-resource" required></select></label><label>Snapshot name<input id="snapshot-name" maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,39}" placeholder="before-maintenance" required></label><label>Description<input id="snapshot-description" maxlength="200" placeholder="Optional notes"></label><button class="primary-button" type="submit">Create snapshot <span>→</span></button></form></section>
+          <section class="panel settings-panel"><div class="eyebrow">BACKUP JOB</div><h3>Run guest backup</h3><p class="muted">Starts a Proxmox vzdump job. Verify destination capacity and retention separately.</p><form id="backup-form" class="ops-form"><label>Guest<select id="backup-resource" required></select></label><label>Destination storage<select id="backup-storage" required></select></label><label>Mode<select id="backup-mode"><option value="snapshot">Snapshot (recommended)</option><option value="suspend">Suspend</option><option value="stop">Stop guest</option></select></label><button class="outline-button" id="backup-preflight" type="button">Check capacity first</button><div class="backup-preflight-result" id="backup-preflight-result" aria-live="polite">Run a capacity check before starting a large backup.</div><button class="primary-button" type="submit">Start backup <span>→</span></button></form></section>
+        </div>
+        <section class="panel settings-panel restore-workflow"><div class="eyebrow">DISASTER RECOVERY</div><h3>Restore a backup as a new guest</h3><p class="muted">Browse backup archives on a Proxmox storage and restore into a new VM/CT ID. NEXUS deliberately refuses to overwrite an existing guest in this workflow.</p><form id="restore-form" class="ops-form restore-form"><label>Backup storage<select id="restore-backup-storage" required></select></label><label>Backup archive<select id="restore-archive" required><option value="">Choose a backup archive</option></select></label><label>Restore type<select id="restore-type"><option value="qemu">Virtual machine (QEMU)</option><option value="lxc">LXC container</option></select></label><label>New VM / CT ID<input id="restore-newid" type="number" min="100" max="999999999" step="1" placeholder="205" required></label><label>Target storage (optional)<select id="restore-target-storage"><option value="">Use archive/default storage</option></select></label><button class="outline-button" id="restore-preflight" type="button">Check restore compatibility</button><div class="backup-preflight-result" id="restore-preflight-result" aria-live="polite">Select an archive and target ID, then run a compatibility check.</div><button class="primary-button" type="submit">Restore as new guest <span>→</span></button></form><p class="setting-feedback" id="restore-feedback">Restores can consume substantial disk space and may take a long time. Check available capacity before starting.</p></section>
+        <section class="panel settings-panel backup-lifecycle-panel">
+          <div class="panel-heading"><div><div class="eyebrow">BACKUP LIFECYCLE</div><h3>Archive catalogue & retention review</h3></div><span class="table-count" id="backup-lifecycle-count">— archives</span></div>
+          <p class="muted">Review archive age, size and retention recommendations per guest. NEXUS never automatically deletes backup archives.</p>
+          <div class="retention-controls">
+            <label>Always keep newest<select id="retention-keep-last"><option value="1">1 per guest</option><option value="2">2 per guest</option><option value="3" selected>3 per guest</option><option value="5">5 per guest</option><option value="7">7 per guest</option><option value="10">10 per guest</option></select></label>
+            <label>Keep all backups newer than<select id="retention-age-days"><option value="7">7 days</option><option value="14">14 days</option><option value="30" selected>30 days</option><option value="60">60 days</option><option value="90">90 days</option><option value="180">180 days</option></select></label>
+            <button class="outline-button" id="retention-refresh" type="button">Recalculate review</button>
+          </div>
+          <div id="backup-lifecycle-summary" class="backup-lifecycle-summary"><div class="empty-state">Choose a backup storage to load its archive catalogue.</div></div>
+          <div id="backup-lifecycle-list" class="backup-lifecycle-list"><div class="empty-state">No archive inventory loaded.</div></div>
+          <div class="settings-info"><span class="settings-info-icon">ⓘ</span><p><strong>Integrity status is not verified.</strong> Proxmox storage metadata does not prove that archive contents are readable. Use a restore drill to a disposable guest and verify the recovered system. Retention flags are review recommendations only; deletion remains a separate manual Proxmox operation.</p></div>
+        </section>
+
+        <section class="panel settings-panel automation-panel">
+          <div class="panel-heading"><div><div class="eyebrow">AUTOMATION</div><h3>Scheduled backups</h3></div><span class="secure-badge" id="automation-webhook-state">Notifications not configured</span><button class="outline-button" id="automation-webhook-test" type="button" hidden>Test notification</button></div>
+          <p class="muted">Create recurring Proxmox backup jobs. Schedules use the Docker LXC's local timezone. The service must remain running for a scheduled job to fire.</p>
+          <form id="automation-form" class="ops-form automation-form">
+            <label>Guest<select id="automation-resource" required></select></label>
+            <label>Backup storage<select id="automation-storage" required></select></label>
+            <label>Backup mode<select id="automation-mode"><option value="snapshot">Snapshot</option><option value="suspend">Suspend</option></select></label>
+            <label>Time (server local time)<input id="automation-time" type="time" value="02:00" required></label>
+            <label>Policy label<input id="automation-label" maxlength="64" placeholder="Nightly NAS backup"></label>
+            <fieldset class="automation-days"><legend>Run on</legend><label><input type="checkbox" value="1" checked> Mon</label><label><input type="checkbox" value="2" checked> Tue</label><label><input type="checkbox" value="3" checked> Wed</label><label><input type="checkbox" value="4" checked> Thu</label><label><input type="checkbox" value="5" checked> Fri</label><label><input type="checkbox" value="6" checked> Sat</label><label><input type="checkbox" value="0" checked> Sun</label></fieldset>
+            <button class="primary-button" type="submit">Save backup schedule <span>→</span></button>
+          </form>
+          <section class="maintenance-planner">
+            <div class="eyebrow">MAINTENANCE PLANNER</div><h3>Plan a maintenance window</h3>
+            <p class="muted">Record planned work and get an optional 30-minute HTTPS reminder. NEXUS will not stop, reboot or change anything during the window.</p>
+            <form id="maintenance-window-form" class="ops-form maintenance-window-form">
+              <label>Proxmox node<select id="maintenance-node" required></select></label>
+              <label>Window name<input id="maintenance-label" maxlength="64" placeholder="Router and host updates" required></label>
+              <label>Start date & time<input id="maintenance-start" type="datetime-local" required></label>
+              <label>Duration<select id="maintenance-duration"><option value="30">30 minutes</option><option value="60" selected>1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option><option value="480">8 hours</option><option value="1440">24 hours</option></select></label>
+              <label class="maintenance-notes-field">Notes<textarea id="maintenance-notes" maxlength="300" rows="2" placeholder="Affected services, planned checks, rollback steps…"></textarea></label>
+              <button class="outline-button" type="submit">Save maintenance window</button>
+            </form>
+            <div id="maintenance-window-list" class="ops-list maintenance-window-list"><div class="empty-state">No maintenance windows planned.</div></div>
+            <p class="setting-feedback" id="maintenance-window-notice">Plans are saved locally. Configure NEXUS_WEBHOOK_URL to receive the 30-minute reminders.</p>
+          </section>
+          <div class="automation-metrics" id="automation-metrics"><span>24-hour history</span><strong>Waiting for samples…</strong></div><section class="automation-alerts-panel"><div class="panel-heading"><div><div class="eyebrow">ALERT CENTRE</div><h3>Threshold alerts</h3></div><span class="table-count" id="automation-alert-count">0 active</span></div><div id="automation-alert-list" class="ops-list"><div class="empty-state">No alerts recorded.</div></div></section><div id="automation-policy-list" class="ops-list automation-policy-list"><div class="empty-state">No scheduled backups configured.</div></div>
+          <div class="settings-info"><span class="settings-info-icon">ⓘ</span><p>Schedules submit Proxmox backup tasks; they do not enforce retention or delete old backups. Check storage capacity and Proxmox task history. For notifications, configure an HTTPS NEXUS_WEBHOOK_URL in the server environment.</p></div>
+        </section>
+        <section class="panel activity-table-panel operations-audit"><div class="panel-heading"><div><div class="eyebrow">SECURITY & ACCOUNTABILITY</div><h3>NEXUS audit trail</h3></div><span class="table-count" id="audit-count">— events</span></div><div id="audit-table" class="activity-table-wrap"><div class="empty-state">Audit events appear here when operations are requested.</div></div></section>
+        <div class="settings-info"><span class="settings-info-icon">ⓘ</span><p>Network and service inventory is read-only. Snapshot and backup actions are sent to the Proxmox API only after explicit form submission. NEXUS does not expose host shell, disk formatting or firewall editing.</p></div>
+      </section>
+
+      <section class="page-view" id="view-services">
+        <div class="page-heading"><div><div class="eyebrow">YOUR HOMELAB APPS</div><h1>App launcher<span class="heading-period">.</span></h1><p class="muted">Open the services you already run alongside Proxmox.</p></div></div>
+        <div class="service-grid">
+          <article class="panel service-card service-card-featured">
+            <div class="service-card-top"><div class="service-app-icon game-app-icon">🎮</div><span class="service-chip" id="game-manager-status">URL not configured</span></div>
+            <div class="service-card-copy"><div class="eyebrow">EXISTING PROJECT</div><h3>Game Manager</h3><p>Keep your current scripts and workflows. NEXUS can provide a one-tap launch point without rebuilding the app.</p></div>
+            <button class="primary-button" id="launch-game-manager" type="button">Open Game Manager <span>↗</span></button>
+          </article>
+          <article class="panel service-card service-card-muted"><div class="service-card-top"><div class="service-app-icon">▤</div><span class="service-chip planned-chip">Optional</span></div><div class="service-card-copy"><div class="eyebrow">FUTURE INTEGRATION</div><h3>Media & storage apps</h3><p>Add shortcuts for your NAS, photo library, media server and download tools when you are ready.</p></div><span class="service-card-foot">No service URLs are assumed.</span></article>
+        </div>
+        <div class="service-setup panel"><div class="note-icon">ⓘ</div><div><strong>Connect your existing Game Manager</strong><p>Set <code>GAME_MANAGER_URL</code> in NEXUS's environment file to the address your phone can reach (for example, your Docker LXC's LAN address and the app's port). This only creates a shortcut; it does not change the Game Manager.</p></div></div>
+      </section>
+
+      <section class="page-view" id="view-settings">
+        <div class="page-heading"><div><div class="eyebrow">NEXUS CONFIGURATION</div><h1>Settings<span class="heading-period">.</span></h1><p class="muted">Configure the secure connection to your Proxmox node.</p></div></div>
+        <div class="settings-grid">
+          <section class="panel settings-panel"><div class="panel-heading"><div><div class="eyebrow">CONNECTION</div><h3>Proxmox VE</h3></div><span class="settings-status" id="settings-connection-status">Not configured</span></div>
+            <div class="settings-info"><span class="settings-info-icon">ⓘ</span><p>This app is configured through environment variables on the Docker host. Secrets are never entered into or stored in this browser.</p></div>
+            <div class="config-list"><div><span>Application mode</span><strong id="setting-mode">Demo</strong></div><div><span>Proxmox endpoint</span><strong id="setting-endpoint">Not configured</strong></div><div><span>API token</span><strong id="setting-token">Not configured</strong></div><div><span>Connection status</span><strong id="setting-connected">Preview only</strong></div></div>
+            <button class="outline-button wide-button" id="test-connection">↻ Test Proxmox connection</button><p class="setting-feedback" id="connection-feedback">Live connection is disabled while running in preview mode.</p>
+          </section>
+          <section class="panel settings-panel diagnostics-panel"><div class="panel-heading"><div><div class="eyebrow">SYSTEM CHECK</div><h3>Deployment diagnostics</h3></div><span class="settings-status">Read-only</span></div><p class="muted">Check NEXUS configuration and local integration mounts without exposing credentials or changing services.</p><button class="outline-button wide-button" id="run-diagnostics" type="button">Run diagnostics</button><div id="diagnostics-result" class="config-list" aria-live="polite"><div><span>Report</span><strong>Run a check to inspect this deployment.</strong></div></div></section>
+          <section class="panel settings-panel"><div class="panel-heading"><div><div class="eyebrow">ACCESS CONTROL</div><h3>Security</h3></div><span class="secure-badge">Protected design</span></div><div class="security-list"><div class="security-item"><span class="security-check">✓</span><div><strong>Server-side API token</strong><p>The Proxmox token stays on the backend and is never sent to the browser.</p></div></div><div class="security-item"><span class="security-check">✓</span><div><strong>Restricted power actions</strong><p>Only start, graceful shutdown and reboot are exposed by default. Forced stop is disabled unless explicitly enabled.</p></div></div><div class="security-item"><span class="security-check">✓</span><div><strong>Private network access</strong><p>Use your LAN or Tailscale. Do not expose this service or Proxmox port 8006 directly to the public internet.</p></div></div></div></section>
+        </div>
+        <section class="panel settings-help"><div class="eyebrow">NEXT STEP</div><h3>Connect your ProDesk</h3><p>Use the included <code>.env.example</code> as a template. The README contains the exact Docker deployment and API-token permission steps for your single-node homelab.</p><a href="/setup.html" class="text-button" id="readme-link" target="_blank" rel="noreferrer">Open setup guide <span>↗</span></a></section>
+      </section>
+
+      <footer class="app-footer"><span>© 2026 NEXUS Server Manager</span><span><i></i> Your homelab. Your control.</span></footer>
+    </main>
+  </div>
+
+  <nav class="mobile-nav" aria-label="Mobile navigation">
+    <button class="active" data-view="overview"><span>◫</span><small>Home</small></button>
+    <button data-view="compute"><span>▦</span><small>Compute</small></button>
+    <button data-view="docker"><span>◈</span><small>Docker</small></button>
+    <button data-view="storage"><span>▤</span><small>Storage</small></button>
+    <button data-view="services"><span>⌘</span><small>Apps</small></button>
+    <button data-view="activity"><span>↗</span><small>Activity</small></button>
+    <button data-view="operations"><span>⌁</span><small>Ops</small></button>
+    <button data-view="settings"><span>⚙</span><small>Settings</small></button>
+  </nav>
+
+  <div class="toast-region" id="toast-region" aria-live="polite"></div>
+  <div class="login-screen" id="login-screen" hidden>
+    <form class="login-card" id="login-form">
+      <span class="brand-mark"><span></span><span></span><span></span></span>
+      <div class="eyebrow">PRIVATE HOMELAB ACCESS</div>
+      <h2>Welcome back<span class="heading-period">.</span></h2>
+      <p>Sign in to manage your Proxmox environment.</p>
+      <label>Username<input id="login-username" autocomplete="username" value="admin" required></label>
+      <label>Password<input id="login-password" type="password" autocomplete="current-password" required></label>
+      <button class="primary-button" type="submit">Sign in <span>→</span></button>
+      <div class="login-error" id="login-error"></div>
+      <small>Your Proxmox API token is never entered here.</small>
+    </form>
+  </div>
+  <div class="modal-backdrop" id="resource-details-modal" hidden>
+    <section class="resource-dialog" role="dialog" aria-modal="true" aria-labelledby="resource-details-title">
+      <div class="panel-heading"><div><div class="eyebrow">PROXMOX GUEST</div><h3 id="resource-details-title">Resource details</h3></div><button class="text-button" id="resource-details-close" type="button">Close ×</button></div>
+      <div id="resource-details-content"><div class="empty-state">Loading guest details…</div></div>
+    </section>
+  </div>
+
+  <div class="modal-backdrop" id="confirm-modal" hidden>
+    <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <div class="confirm-symbol">!</div><h3 id="confirm-title">Confirm action</h3><p id="confirm-message">Are you sure?</p>
+      <div class="confirm-actions"><button class="outline-button" id="cancel-action">Cancel</button><button class="danger-button" id="confirm-action">Confirm</button></div>
+    </section>
+  </div>
+
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" crossorigin="anonymous">
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js" defer crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js" defer crossorigin="anonymous"></script>
+  <script src="/app.js" defer></script>
+</body>
+</html>

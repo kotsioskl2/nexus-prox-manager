@@ -1,0 +1,269 @@
+# Changelog
+
+## 2.14.0 — Live installer, login overlay fix, and repository cleanup
+
+- Added `install.sh` and updated `setup-live.sh` to perform one-command live setup (`APP_MODE=live`), generate the scrypt password hash and `SESSION_SECRET`, build and start Docker Compose, and verify live Proxmox API connectivity via `testConnection()`.
+- Added optional read-only Proxmox CA certificate support (`docker-compose.ca.yml`, `PVE_CA_HOST_PATH`, and prompt in `setup-live.sh`) for self-signed or private Proxmox certificates.
+- Updated `setup-live.sh` and `run.sh` to use a safe `ENVIRON`-based `.env` writer, validate non-empty `PVE_TOKEN_SECRET`, strip trailing slashes from `PVE_URL`, initialize `API_OK=false`, and preserve active Compose overrides (`docker-compose.ca.yml`, `docker-compose.docker.yml`).
+- Updated `deploy-to-lxc.ps1` to match `deploy-to-lxc.sh` by transferring the project (preserving `.env.example`) and running interactive `./install.sh` instead of starting demo mode.
+- Integrated the standalone `login-overlay-fix.css` patch into `public/styles.css` so the live-mode login screen renders as a full-screen overlay and respects `[hidden]`.
+- Aligned UI, documentation, and package versions to `2.14.0`, removed duplicate sections from `README.md` and `CHANGELOG.md`, and imported the application at the repository root.
+- Updated `publish-github.sh` / `publish-github.ps1` defaults to `kotsioskl2/nexus-prox-manager`, added `.gitattributes` for LF shell scripts, expanded `.gitignore`, added `install.sh` and `scripts/release-check.sh` to CI shell syntax checks, and fixed the release tarball root directory name.
+
+## 2.13.0 — Live-mode security hardening
+
+- Require an exact same-origin `Origin` header for live-mode login, logout and state-changing API requests.
+- Reject missing, malformed and cross-origin origin values.
+- Keep demo-mode test workflows and read-only GET requests unchanged.
+- Expire stale login-attempt entries and cap the tracker at 10,000 source-address entries.
+- Add live-mode integration coverage for login, protected mutations and logout origin checks.
+
+## 2.12.0 — Read-only deployment diagnostics — 2026-12-30
+
+- Added a Settings-page diagnostics report for mode, Proxmox configuration, live authentication, HTTPS transport, PBS/Docker integration, Compose project path, persistent data access and webhook configuration.
+- Added an authenticated diagnostics API that returns only status and explanatory text; it never returns secrets, token IDs or webhook URLs.
+- Checks are read-only and do not probe, restart or modify external services.
+- Added API and module regression coverage.
+
+## 2.11.0 — Compose update history and rollback references
+
+- Added persistent Compose update history (bounded to 100 entries) with success/failure outcome, timestamps, configuration SHA-256 fingerprint and before/after runtime references when available.
+- Added a read-only history API and mobile UI history panel.
+- Pre-update runtime references support manual rollback preparation; automatic rollback is deliberately not claimed or attempted.
+- History does not copy Compose files or environment secrets and is stored under `NEXUS_DATA_DIR` with restrictive permissions.
+
+## 2.10.0 — Docker resource and restart-policy management
+
+- Added a controlled Docker container configuration editor for memory limits, CPU quotas and restart policies.
+- Applies changes through the Docker Engine container-update API without recreating the container.
+- Limits inputs to validated, bounded fields; arbitrary HostConfig updates and Docker exec remain unavailable.
+- Requires the operator to type `UPDATE <container-name>` before applying changes.
+- Added audit events, demo-mode simulation, API tests and Docker Engine mock coverage.
+- Updated release documentation and aligned package/lockfile/UI versions.
+
+## 2.9.0 — Safer Docker Compose stack updates
+
+- Added a one-step Compose Update workflow: validate the effective Compose model, pull configured images, then recreate changed services in detached mode.
+- Kept the workflow non-destructive to named volumes and bind-mounted data; it does not run `down`, remove orphan containers, prune images or delete volumes.
+- Added per-project operation locking, bounded command output/timeouts and audit events through the existing Compose action route.
+- Added regression coverage for update sequencing and UI confirmation.
+
+## 2.8.0
+
+- Added graphical QEMU VM console support through Proxmox VNC proxy and noVNC 1.6.0.
+- Added authenticated, one-use NEXUS WebSocket sessions and a server-side TLS relay to Proxmox.
+- Kept Proxmox API credentials server-side; only the short-lived VNC ticket needed for the RFB challenge is passed to the authenticated browser session.
+- Restricted graphical console support to QEMU VMs; LXC guests retain the xterm.js terminal.
+- Added validation, relay and UI regression tests.
+
+## 2.7.0
+
+- Added live PBS restore task monitoring directly in the restore workflow, including status polling, bounded recent task output, and clear success/failure states.
+- Restore responses now include the destination node so the UI can query the exact Proxmox task.
+- Added demo restore task status coverage.
+
+## 2.6.0
+
+- Added a guarded PBS snapshot restore workflow for VM and LXC backups through the matching Proxmox VE PBS storage integration.
+- Revalidates the exact PBS snapshot and its current verification state before accepting a restore.
+- Requires a new cluster-wide unused guest ID and a typed confirmation; existing guests cannot be overwritten.
+- Blocks snapshots with failed verification and requires the stronger `RESTORE UNVERIFIED PBS <id>` phrase for unverified snapshots.
+- Confirms the PBS datastore is configured as an active Proxmox VE PBS storage and validates optional destination storage type and availability.
+- Added a mobile-friendly restore form, audit events, demo simulation and regression/API smoke tests.
+
+## 2.5.0
+
+- Replaced the guest command-only display with a full xterm.js terminal renderer, including ANSI colour/control sequences, cursor movement, scrollback and interactive terminal applications.
+- Added fit-based terminal sizing and resize propagation to the Proxmox termproxy session.
+- Kept a bounded plain-text command fallback if the pinned xterm.js assets cannot load.
+- Pinned xterm.js 5.5.0 and addon-fit 0.10.0 via jsDelivr; no third-party code is executed inline.
+- Kept the existing one-use server-side Proxmox terminal ticket and authenticated WebSocket bridge unchanged.
+- Added UI contract tests for the terminal renderer, resize handling, fallback and pinned asset policy.
+
+## 2.4.0
+
+- Added authenticated LXC command terminals and QEMU serial terminals from guest details.
+- Added one-use, eight-second terminal session handles; Proxmox tickets and API secrets remain backend-only.
+- Added QEMU serial-port discovery/selection, stopped-guest gating and `VM.Console` permission guidance.
+- Fixed serial-port selection being omitted from the Proxmox `termproxy` request.
+- Added WebSocket stream backpressure so slow mobile clients do not grow unbounded relay buffers.
+- Documented minimum Proxmox VE 9 package versions for API-token guest terminals.
+- Added a server-side TLS WebSocket bridge with origin/session checks, bounded handshake parsing, malformed-upgrade rejection and ticket-echo filtering.
+- Added the Proxmox xterm.js-mode Referer needed when creating termproxy sessions and documented PVE 9 API-token ticket compatibility.
+- Added bridge and guest-console tests.
+
+## 2.3.0
+
+- Added a PVE-to-PBS guest coverage comparison using guest type and ID.
+- Shows which Proxmox VMs/LXCs have no matching snapshot in visible PBS datastores.
+- Clarifies that snapshot presence and freshness do not establish backup-policy compliance.
+
+## 2.2.0
+
+- Added a per-guest PBS backup freshness view, grouping the newest dated VM/LXC snapshot across visible datastores.
+- Added freshness bands and summary counts for snapshots older than 24 and 72 hours.
+- Clearly labels freshness as informational rather than proof of backup policy coverage.
+- Added read-only task status and log inspection for backup, verification and maintenance tasks.
+- Bounded task logs to 200 lines and 1,000 characters per line, with strict UPID validation and safe normalized output.
+- Added inline task-log viewer to the PBS Operations panel, including clear error and failed-task states.
+- Tightened PBS custom-CA configuration validation and documented the read-only container CA mount.
+- Added normalizer, task-identifier and API smoke tests.
+
+## 2.0.0 — Proxmox Backup Server visibility — 2026-12-30
+
+- Added optional independent PBS HTTPS integration with its own API token and custom CA path.
+- Added read-only datastore capacity and deduplication summaries, snapshot inventory and per-snapshot verification state.
+- Added verify-job schedule visibility and recent backup, verify, restore, prune, GC and sync task outcomes.
+- Added request concurrency and response-size bounds, datastore identifier validation and safe normalized output fields.
+- Added clear unconfigured and per-scope permission-error states; no verify, prune, delete, restore or PBS configuration-change operations are exposed.
+- Added PBS normalizer and API smoke tests.
+
+## 1.9.0 — Maintenance window planner — 2026-12-30
+
+- Added persistent one-off maintenance windows scoped to a Proxmox node, with validated start time, duration and notes.
+- Added scheduled/completed/cancelled lifecycle controls and deletion.
+- Added optional one-time 30-minute HTTPS webhook reminders; failed webhook attempts are retried and successful reminders are not repeated.
+- No VM/LXC shutdown, node reboot, package installation, network change or other host action is triggered automatically.
+- Added API smoke tests and persistence/reminder lifecycle coverage.
+
+## 1.8.0 — Cluster quorum and HA visibility — 2026-12-30
+
+- Added read-only cluster quorum, Corosync membership and node online/offline status.
+- Added safe-field HA resource and manager-status inventory.
+- Added a mobile-friendly cluster health panel and refresh control. No migration, fencing or HA state changes are exposed.
+- Added cluster normalizer and API smoke tests.
+
+## 1.7.0 — Proxmox SDN inventory — 2026-12-30
+
+- Added read-only cluster SDN zones and VNET inventory with per-node zone status.
+- Normalized VLAN/VXLAN tags, VLAN-aware and isolated-port flags while allowing for missing permissions.
+- Added a mobile-friendly SDN panel and refresh control. No SDN create/edit/apply endpoints are exposed.
+- Added SDN normalizer and API smoke tests.
+
+## 1.6.0 — Storage alerts and first-run deployment repair — 2026-12-30
+
+- Added threshold-crossing alerts for each Proxmox storage pool, independently keyed by node and pool, with automatic resolution and optional HTTPS webhook notification.
+- Added `ALERT_STORAGE_THRESHOLD` (default 90%) and validation for the new threshold setting.
+- Added a complete `.env.example` template; the existing start/setup/deploy scripts referenced it but it was missing from the repository, breaking clean first-run setup.
+- Added integration coverage for storage alert firing, non-repetition, pool isolation and automatic resolution.
+
+## 1.5.0 — Firewall visibility and guest performance history — 2026-12-30
+
+- Added read-only cluster, node and per-guest firewall options, policies and rule inventory.
+- Distinguished an inaccessible firewall API scope from a firewall explicitly reported as disabled.
+- Added per-VM and per-LXC CPU/memory RRD history with 1h, 24h, 7d, 30d and 1y views and average/peak summaries.
+- Added validated guest RRD endpoints and demo API coverage; live queries are GET-only and require VM.Audit permission.
+- Fixed firewall enabled-rule normalization so an already-normalized disabled rule remains disabled.
+- Added guest RRD and firewall API regression tests.
+
+## 1.4.0 — Resource planning and host maintenance visibility — 2026-12-30
+
+- Added a live VM/LXC pre-creation capacity preview for host RAM currently free, configured guest RAM commitments, configured vCPU commitments and selected storage headroom.
+- Added server-side disk-space preflight against the latest Proxmox storage inventory before submitting a guest-creation task.
+- Added a read-only Proxmox host maintenance centre for pending package updates, APT repositories and recent package transaction history.
+- Package index refresh, package installation and repository modification are not exposed; API permission errors are reported explicitly.
+- Corrected network inventory so missing interface active state is rendered as unknown, not as down.
+- Added capacity, APT normalization, disk preflight and API smoke tests.
+
+## 1.3.0 — Network visibility and Docker update checks — 2026-12-30
+
+- Added on-demand comparison of local Docker image repository digests against remote registry digests, with safe states for updates, multi-platform review, current images, unavailable tags and authentication requirements.
+- Added registry comparison UI with bounded concurrency and no automatic image pulls, recreation, restart or deletion.
+- Expanded read-only host network inventory to show bridge ports, VLAN-aware state and VLAN ID ranges, bond mode/slaves, address/gateway, MTU and autostart.
+- Expanded guest detail inspection to include configured virtual NICs and selected bridge, VLAN, firewall, MAC and IP configuration fields.
+- Kept host networking read-only; there are no bridge, VLAN, bond or firewall editing operations.
+- Added Docker registry and network-inventory test coverage.
+
+## 1.2.0 — Docker registry update visibility — 2026-12-30
+
+- Added on-demand comparison of local Docker image repository digests against the remote registry using the Docker Engine distribution-inspect API.
+- Added clear states for up-to-date images, changed digests, multi-platform manual-review cases, private-registry authentication requirements, missing tags and unavailable registries.
+- Limited checks to 40 tags per request and four concurrent registry lookups; registry checks have bounded timeouts.
+- Added a mobile-friendly update review panel with summary counts and manual check action.
+- No automatic image pulls, container recreation, restart, image deletion or credential storage is exposed.
+- Added mock Engine API coverage for matching digests, changed digests, multi-platform digests and 401 authentication responses.
+
+## 1.1.0 — Storage capacity intelligence — 2026-12-30
+
+- Added authenticated per-node/per-storage Proxmox RRD history API with hour, day, week, month and year ranges.
+- Added storage usage history chart plus used, free and total capacity summaries.
+- Added a linear storage growth-rate and estimated runway indicator, clearly labelled as a trend estimate rather than a guarantee.
+- Added storage RRD normalization tests and demo API coverage.
+- Kept the entire feature read-only; no pool creation, resizing, formatting or cleanup actions were introduced.
+
+## 1.0.0 — Docker maintenance centre — 2026-12-30
+
+- Added a read-only Docker maintenance report using the Docker Engine image, container and system disk-usage APIs.
+- Identifies unused and dangling images, stopped containers and containers whose reported status is unhealthy.
+- Shows an advisory estimate of unused image-cache bytes and includes Docker Engine disk-usage details when supported.
+- Added maintenance recommendations to the Docker page with responsive summary cards and severity labels.
+- Explicitly exposes no prune, delete, volume removal or automatic cleanup action; all recommendations require manual review.
+- Added Docker adapter and demo API smoke coverage for maintenance reporting.
+
+## 0.9.0 — Backup lifecycle and restore preflight — 2026-12-30
+
+- Added backup archive catalogue metadata: guest/type, file name, creation time, age, size and explicit `not-verified` integrity state.
+- Added configurable, per-guest retention review with newest-N protection and age-window protection; older archives are flagged for manual review only.
+- Added restore preflight that checks the selected archive still exists on source storage, validates archive type, checks cluster-wide VM/CT ID availability and validates target storage content compatibility (`images` or `rootdir`).
+- Repeats restore preflight server-side immediately before accepting a restore task to reduce stale-selection and duplicate-ID errors.
+- Added Operations UI for retention review and a restore compatibility report; no automated deletion or destructive retention API was added.
+- Added backup lifecycle unit tests and demo API smoke coverage.
+
+## 0.8.0 — Cluster monitoring and RRD history — 2026-12-30
+
+- Added authenticated per-node Proxmox RRD history API with hour, day, week, month and year ranges.
+- Added responsive CPU and memory history charts with per-node selection and average/peak summaries.
+- Added a cluster node health panel showing online state, CPU, memory and uptime for every discovered node.
+- Added warning/critical alert severity and automatic resolution timestamps when metrics return below threshold.
+- Expanded API, RRD normalization and alert lifecycle tests.
+
+## 0.7.0 — Operational preflight and alert centre — 2026-12-30
+
+- Added persistent threshold-alert history and per-alert acknowledgement in Operations.
+- Added audit entries for alert acknowledgements.
+- Added read-only backup destination capacity preflight with previous-archive or configured-disk reference sizing.
+- Marked all backup estimates as advisory; NEXUS never reserves capacity or blocks an operator based on estimates.
+- Added read-only Compose runtime inspection for per-container state, health, exit code and published ports.
+- Expanded adapter and API tests for alert lifecycle, backup preflight and Compose runtime inspection.
+
+## 0.6.0 — 2026-12-30
+
+- Added validated QEMU VM creation from discovered ISO files.
+- Added validated, unprivileged LXC creation from discovered templates.
+- Added Docker image inventory and controlled Compose project discovery/actions.
+- Added strict project-root containment, fixed command arguments, no-shell process execution, and typed confirmation for Compose down.
+- Added provisioning and Compose API smoke tests plus adapter tests.
+- Updated optional Docker integration to install Docker CLI and Compose plugin.
+
+## 0.5.0 — Scheduled operations and alerting
+
+- Added persistent recurring backup policies with weekday/time selection, pause/resume and delete controls.
+- Added a server-side scheduler that submits due Proxmox vzdump tasks once per scheduled minute and records last-run state.
+- Added persisted CPU/RAM samples and configurable threshold-crossing webhook alerts.
+- Added an HTTPS-only webhook test endpoint and server-side notification delivery for scheduled backup outcomes.
+- Added automation UI to the Operations page.
+- Fixed `setup-live.sh` by restoring its missing safe `.env` setter function.
+- Added automation validation, scheduler, webhook and threshold tests.
+
+## 0.4.0 — Backup recovery and guided live setup
+
+- Added backup archive discovery by Proxmox storage.
+- Added guarded restore of VM and LXC backups into a new guest ID; overwrite/identity replacement is deliberately unsupported in this workflow.
+- Added typed restore confirmation and audit events.
+- Added restore form to Operations with archive type matching and destination storage selection.
+- Added interactive `setup-live.sh` to configure the dedicated Proxmox API token and NEXUS login without sending secrets to the browser or chat.
+- Existing rollback and Docker socket controls remain feature-gated / opt-in.
+
+## 0.3.0
+
+- Added an optional Docker Engine control centre with container inventory, Compose project grouping, start/stop/restart, inspect and recent logs.
+- Added a separate Docker Compose override and `./run.sh docker` workflow. The Docker socket remains unmounted by default and must be enabled deliberately.
+- Added Docker Engine and per-container runtime statistics when the daemon exposes them.
+- Added guest detail inspection, full guest cloning with new-ID/name validation, snapshot inventory and feature-gated snapshot rollback with typed `ROLLBACK <VMID>` confirmation.
+- Added per-disk Proxmox SMART inventory where the API token has permission and the host supports it.
+- Added updated mobile navigation, responsive Docker cards, container inspector and guest detail modal.
+- Expanded smoke and unit tests for Docker inventory, identifier validation, API routes, clone validation and audit events.
+
+## 0.2.0
+
+- Initial authenticated Proxmox control-centre foundation with guest power operations, storage/network/service inventory, snapshots, backups and audit history.

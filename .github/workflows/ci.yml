@@ -1,0 +1,23 @@
+name: NEXUS CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci
+      - name: JavaScript syntax
+        run: |
+          for file in src/*.js public/*.js; do node --check "$file"; done
+      - name: Shell syntax
+        run: bash -n install.sh run.sh setup-live.sh publish-github.sh deploy-to-lxc.sh scripts/release-check.sh
+      - name: Test suite
+        run: npm test

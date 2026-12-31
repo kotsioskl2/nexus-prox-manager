@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { getPbsTaskDetail, normalizePbsInventory, normalizePbsTaskDetail } from '../src/pbs.js';
+
+const now = Math.floor(Date.now() / 1000);
+
+test('PBS inventory normalizes datastore capacity and snapshot verification state', () => {
+  const result = normalizePbsInventory({
+    version: { version: '4.2.1' },
+    nodeStatus: { uptime: 1000, loadavg: [0.1, 0.2, 0.3], rootfs: { used: 100 } },
+    datastores: [{ store: 'main', path: '/mnt/pbs', comment: 'Primary', someSecret: 'not exposed' }, { store: 'archive', path: '/mnt/archive' }],
+    datastoreDetails: [{
+      store: 'main',
+      status: { total: 1000, used: 650, avail: 350, 'deduplication-factor': 1.7, 'gc-status': { 'last-run': now, duration: 30 } },
+      snapshots: [
+        { 'backup-type': 'vm', 'backup-id': '100', 'backup-time': now, size: 600, verification: { state: 'ok', upid: 'verify-ok' }, owner: 'backup@pbs', protected: true, extra: 'omit' },
+        { 'backup-type': 'ct', 'backup-id': '201', 'backup-time': now - 60, size: 200 },
+        { 'backup-type': 'vm', 'backup-id': '102', 'backup-time': now - 120, size: 100, verification: { state: 'failed' } },
+      ],
+    }, {
+      store: 'archive',
+      status: { total: 2000, used: 1000, avail: 1000 },
+      snapshots: [
+        { 'backup-type': 'vm', 'backup-id': '100', 'backup-time': now - 86400, size: 550, verification: { state: 'failed' } },
+      ],
+    }],
+    verifyJobs: [{ id: 'daily', store: 'main', schedule: 'daily', 'ignore-verified': true, 'outdated-after': 7, extra: 'omit' }],
+    tasks: [
+      { worker_type: 'verify', worker_id: 'main', status: 'OK', starttime: now, endtime: now + 30, user: 'root@pam', upid: 'task-1', token: 'omit' },
+      { worker_type: 'aptupdate', worker_id: 'host', status: 'OK', starttime: now },
+    ],
+    errors: {},
+  });
+  assert.equal(result.version, '4.2.1');
+  assert.equal(result.datastores[0].usagePercent, 65);
+  assert.equal(result.datastores[0].avail, 350);
+  assert.equal(result.datastores[0].deduplicationFactor, 1.7);
+  assert.equal(result.snapshots[0].verification.state, 'verified');
+  assert.equal(result.snapshots[1].verification.state, 'unverified');
+  assert.equal(result.snapshots[2].verification.state, 'failed');
+  assert.deepEqual(result.summary, { datastoreCount: 2, snapshotCount: 4, verified: 1, unverified: 1, failed: 2, guestCount: 3, olderThan24h: 0, olderThan72h: 0 });
+  assert.equal(result.summary.guestCount, 3);
+  assert.equal(result.latestBackups.length, 3);
+  assert.equal(result.latestBackups.find(item => item.backupId === '100').verification.state, 'verified');
+  assert.equal(result.latestBackups.find(item => item.backupId === '100').store, 'main', 'newest snapshot wins across datastores');
+  assert.ok(['under-24h', '24-to-72h', 'over-72h'].includes(result.latestBackups[0].freshness));
+  assert.equal(result.verifyJobs[0].ignoreVerified, true);
+  assert.equal(result.verifyJobs[0].outdatedAfterDays, 7);
+  assert.equal(result.tasks.length, 1);
+  assert.equal(result.tasks[0].type, 'verify');
+  assert.equal('someSecret' in result.datastores[0], false);
+  assert.equal('extra' in result.snapshots[0], false);
+  assert.equal('token' in result.tasks[0], false);
+  assert.equal(result.readOnly, true);
+});
+
+test('PBS inventory safely handles permission failures and malformed capacity', () => {
+  const result = normalizePbsInventory({
+    datastores: [{ store: 'locked' }, { store: 'broken' }],
+    datastoreDetails: [
+      { store: 'locked', error: '403 permission denied', status: {}, snapshots: [] },
+      { store: 'broken', status: { total: 0, used: 'bad', avail: null }, snapshots: [] },
+    ],
+    errors: { verifyJobs: '403 permission denied' },
+  });
+  assert.equal(result.datastores[0].errors, '403 permission denied');
+  assert.equal(result.datastores[1].usagePercent, null);
+  assert.equal(result.errors.verifyJobs, '403 permission denied');
+  assert.equal(result.summary.snapshotCount, 0);
+});
+
+
+test('PBS task detail only returns bounded, allow-listed log content and status', () => {
+  const lines = Array.from({ length: 250 }, (_, index) => ({ n: index + 1, t: `Line ${index + 1}`, secret: 'omit' }));
+  const result = normalizePbsTaskDetail('UPID:pbs:0001:abcd:001:verify:main:root@pam:',
+    { status: 'stopped', exitstatus: 'ERROR: verification failed', starttime: now - 60, endtime: now, token: 'omit' },
+    { active: false, total: 250, data: lines, private: 'omit' },
+  );
+  assert.equal(result.status, 'stopped');
+  assert.match(result.exitStatus, /verification failed/);
+  assert.equal(result.totalLines, 250);
+  assert.equal(result.lines.length, 200);
+  assert.equal(result.lines[0].number, 51);
+  assert.equal(result.lines.at(-1).text, 'Line 250');
+  assert.equal('secret' in result.lines[0], false);
+  assert.equal('token' in result, false);
+  assert.equal(result.readOnly, true);
+});
+
+test('PBS task log lookup rejects malformed identifiers before making a request', async () => {
+  await assert.rejects(() => getPbsTaskDetail('../../etc/passwd'), /Invalid PBS task identifier/);
+  await assert.rejects(() => getPbsTaskDetail('UPID:pbs:bad value:'), /Invalid PBS task identifier/);
+});

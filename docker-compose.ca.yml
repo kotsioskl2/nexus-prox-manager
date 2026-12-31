@@ -1,0 +1,9 @@
+# Optional read-only Proxmox VE CA certificate mount for self-signed or private CAs.
+# Enabled automatically by ./install.sh and ./run.sh when PVE_CA_HOST_PATH is set in .env.
+services:
+  nexus:
+    volumes:
+      - type: bind
+        source: ${PVE_CA_HOST_PATH:?Set PVE_CA_HOST_PATH to the host path of the Proxmox CA certificate}
+        target: /run/secrets/pve-ca.pem
+        read_only: true
