@@ -9,7 +9,7 @@ function RuleTable({ title, scope }: { title: string; scope: any }) {
       <div className="flex items-center justify-between gap-2 mb-2">
         <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--text-soft)]">{title}</span>
         <Badge tone={scope?.enabled ? 'green' : 'slate'}>
-          {scope?.error ? 'No permission' : scope?.enabled ? 'Enabled' : 'Disabled'}
+          {scope?.errors?.options || scope?.errors?.rules ? 'No permission' : scope?.enabled ? 'Enabled' : 'Disabled'}
         </Badge>
       </div>
       {rules.length ? (
@@ -38,7 +38,7 @@ function RuleTable({ title, scope }: { title: string; scope: any }) {
           </table>
         </div>
       ) : (
-        <p className="text-xs text-[var(--text-soft)]">{scope?.error || 'No rules configured.'}</p>
+        <p className="text-xs text-[var(--text-soft)]">{scope?.errors?.rules || scope?.errors?.options || 'No rules configured.'}</p>
       )}
     </div>
   );

@@ -43,10 +43,15 @@ export function PbsTab({
   async function openTask(upid: string) {
     try {
       const res = await api<any>(`/api/pbs/tasks/${encodeURIComponent(upid)}`);
+      const lines: string[] = Array.isArray(res.lines)
+        ? res.lines.map((l: any) => (typeof l === 'string' ? l : l?.text || ''))
+        : Array.isArray(res.log)
+        ? res.log
+        : [];
       setTaskLog({
         title: upid,
-        lines: Array.isArray(res.log) ? res.log : [],
-        status: res.status || 'unknown',
+        lines,
+        status: res.exitStatus || res.status || 'unknown',
       });
     } catch (err: any) {
       toast(err.message, 'error');
@@ -57,16 +62,18 @@ export function PbsTab({
     e.preventDefault();
     const snap = snapshots[Number(snapKey)];
     if (!snap) return;
-    if (snap.verification === 'failed') {
+    const vState = String(snap.verification?.state || snap.verification || 'unverified');
+    if (vState === 'failed') {
       toast('Cannot restore a snapshot with failed verification.', 'error');
       return;
     }
     const id = Number(newVmid);
-    const verified = snap.verification === 'ok' || snap.verification === 'verified';
+    const verified = vState === 'verified' || vState === 'ok';
+    const normalizedVState = verified ? 'verified' : 'unverified';
     const phrase = verified ? `RESTORE PBS ${id}` : `RESTORE UNVERIFIED PBS ${id}`;
     const res = await confirm({
       title: `Restore PBS snapshot to ${id}?`,
-      message: `Datastore: ${snap.datastore} · Source: ${snap.backupType}/${snap.backupId}\nVerification: ${snap.verification || 'unverified'}`,
+      message: `Datastore: ${snap.store} · Source: ${snap.backupType}/${snap.backupId}\nVerification: ${normalizedVState}`,
       confirmLabel: 'Restore snapshot',
       tone: verified ? 'primary' : 'amber',
       expectedText: phrase,
@@ -77,12 +84,13 @@ export function PbsTab({
         method: 'POST',
         body: JSON.stringify({
           node: destNode || nodes[0],
-          datastore: snap.datastore,
+          store: snap.store,
           backupType: snap.backupType,
           backupId: snap.backupId,
           backupTime: snap.backupTime,
           newVmid: id,
           targetStorage: targetStorage || undefined,
+          verificationState: normalizedVState,
           confirmation: phrase,
         }),
       });
@@ -117,17 +125,20 @@ export function PbsTab({
         <Card>
           <CardHeader eyebrow="Snapshots" title="Verification status" />
           <div className="space-y-2 max-h-72 overflow-y-auto">
-            {snapshots.slice(0, 25).map((s: any, i: number) => (
-              <div key={i} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
-                <div className="min-w-0">
-                  <div className="font-mono text-[var(--text)] truncate">{s.backupType}/{s.backupId}</div>
-                  <div className="text-[var(--text-soft)]">{s.datastore} · {formatDateTime(s.backupTime)}</div>
+            {snapshots.slice(0, 25).map((s: any, i: number) => {
+              const vState = String(s.verification?.state || s.verification || 'unverified');
+              return (
+                <div key={i} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
+                  <div className="min-w-0">
+                    <div className="font-mono text-[var(--text)] truncate">{s.backupType}/{s.backupId}</div>
+                    <div className="text-[var(--text-soft)]">{s.store} · {formatDateTime(s.backupTime)}</div>
+                  </div>
+                  <Badge tone={vState === 'verified' || vState === 'ok' ? 'green' : vState === 'failed' ? 'red' : 'amber'}>
+                    {vState}
+                  </Badge>
                 </div>
-                <Badge tone={s.verification === 'ok' || s.verification === 'verified' ? 'green' : s.verification === 'failed' ? 'red' : 'amber'}>
-                  {s.verification || 'unverified'}
-                </Badge>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </Card>
 
@@ -158,11 +169,14 @@ export function PbsTab({
           <Field label="Snapshot" className="lg:col-span-2">
             <select className="nexus-input" value={snapKey} onChange={(e) => setSnapKey(e.target.value)} required>
               <option value="">Select PBS snapshot</option>
-              {snapshots.map((s: any, i: number) => (
-                <option key={i} value={String(i)}>
-                  {s.datastore}: {s.backupType}/{s.backupId} ({s.verification || 'unverified'})
-                </option>
-              ))}
+              {snapshots.map((s: any, i: number) => {
+                const vState = String(s.verification?.state || s.verification || 'unverified');
+                return (
+                  <option key={i} value={String(i)}>
+                    {s.store}: {s.backupType}/{s.backupId} ({vState})
+                  </option>
+                );
+              })}
             </select>
           </Field>
           <Field label="Node">

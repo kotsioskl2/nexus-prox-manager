@@ -24,11 +24,16 @@ export function GuestTerminal({
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const observerRef = useRef<ResizeObserver | null>(null);
+  const heartbeatRef = useRef<number | null>(null);
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
   const [message, setMessage] = useState('');
   const [serial, setSerial] = useState(serialPorts[0] || '');
 
   function disconnect() {
+    if (heartbeatRef.current !== null) {
+      window.clearInterval(heartbeatRef.current);
+      heartbeatRef.current = null;
+    }
     observerRef.current?.disconnect();
     observerRef.current = null;
     try {
@@ -82,15 +87,19 @@ export function GuestTerminal({
       }
 
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${window.location.host}${session.wsPath}`);
+      const ws = new WebSocket(`${proto}//${window.location.host}${session.wsPath}`, 'binary');
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
+      const decoder = new TextDecoder('utf-8');
       const term = new XTerm({
+        cursorBlink: true,
+        convertEol: false,
         fontFamily: '"JetBrains Mono", ui-monospace, monospace',
         fontSize: 13,
+        lineHeight: 1.25,
         scrollback: 5000,
-        theme: { background: '#070a10', foreground: '#e2e8f0', cursor: '#22d3ee' },
+        theme: { background: '#070a10', foreground: '#e2e8f0', cursor: '#22d3ee', selectionBackground: '#1e3a52' },
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
@@ -129,18 +138,39 @@ export function GuestTerminal({
 
       ws.onopen = () => {
         setStatus('connected');
+        try {
+          fit.fit();
+        } catch {
+          // ignore
+        }
         sendResize();
         term.focus();
+        heartbeatRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(new TextEncoder().encode('2'));
+          }
+        }, 30000);
       };
       ws.onmessage = (event) => {
-        const bytes = event.data instanceof ArrayBuffer ? new Uint8Array(event.data) : new TextEncoder().encode(String(event.data));
-        term.write(bytes);
+        const output =
+          event.data instanceof ArrayBuffer
+            ? decoder.decode(event.data, { stream: true })
+            : typeof event.data === 'string'
+            ? event.data
+            : '';
+        if (output) term.write(output);
       };
       ws.onerror = () => {
         setMessage('Terminal connection failed. Verify VM.Console permission and PVE package versions.');
         setStatus('error');
       };
       ws.onclose = () => {
+        if (heartbeatRef.current !== null) {
+          window.clearInterval(heartbeatRef.current);
+          heartbeatRef.current = null;
+        }
+        observerRef.current?.disconnect();
+        observerRef.current = null;
         setStatus((prev) => (prev === 'error' ? 'error' : 'idle'));
       };
     } catch (err: any) {
@@ -269,8 +299,13 @@ export function QemuVncConsole({
       });
       rfb.scaleViewport = true;
       rfb.resizeSession = true;
+      rfb.showDotCursor = true;
       rfb.addEventListener('connect', () => setStatus('connected'));
       rfb.addEventListener('disconnect', () => setStatus('idle'));
+      rfb.addEventListener('credentialsrequired', () => {
+        setMessage('Proxmox requested console credentials again.');
+        setStatus('error');
+      });
       rfbRef.current = rfb;
     } catch (err: any) {
       setMessage(err?.message || 'Unable to start graphical VM console.');

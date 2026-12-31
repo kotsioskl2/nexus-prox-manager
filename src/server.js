@@ -985,7 +985,7 @@ async function automationTick() {
       runBackup: runNodeBackup,
       notify: event => {
         recordAudit({ action: event.type === 'scheduled-backup-failed' ? 'automation.backup.failed' : 'automation.backup.accepted', target: `${event.node || 'unknown'}/${event.vmid || ''}`, outcome: event.type === 'scheduled-backup-failed' ? 'failed' : (event.demo ? 'simulated' : 'accepted'), detail: event.policy || '' });
-        return config.webhookUrl ? sendWebhook(config.webhookUrl, event).catch(error => console.warn(`NEXUS webhook: ${error.message}`)) : Promise.resolve();
+        return config.webhookUrl ? sendWebhook(config.webhookUrl, event, fetch, { format: config.webhookFormat, telegramChatId: config.telegramChatId }).catch(error => console.warn(`NEXUS webhook: ${error.message}`)) : Promise.resolve();
       },
     });
     if (config.webhookUrl) {
@@ -1070,7 +1070,7 @@ server.on('upgrade', (req, socket, head) => {
     socket.end('HTTP/1.1 410 Gone\r\nConnection: close\r\n\r\n');
     return;
   }
-  if (pendingGuestConsoles.size + guestConsoleSessions.size + activeGuestConsoles.size >= GUEST_CONSOLE_SESSION_LIMIT || [...activeGuestConsoles.values()].includes(session.target)) {
+  if (pendingGuestConsoles.size + guestConsoleSessions.size + activeGuestConsoles.size + activeGuestVncs.size >= GUEST_CONSOLE_SESSION_LIMIT || [...activeGuestConsoles.values(), ...activeGuestVncs.values()].includes(session.target)) {
     socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
     return;
   }

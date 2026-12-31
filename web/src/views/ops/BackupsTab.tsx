@@ -95,8 +95,15 @@ export function BackupsTab({
       const res = await api<any>(
         `/api/nodes/${encodeURIComponent(g.node)}/backup-preflight?type=${g.type}&vmid=${g.vmid}&storage=${encodeURIComponent(bkStorage)}`
       );
+      const avail = res.storage?.available ?? res.freeBytes ?? res.availableBytes;
+      const est = res.estimate?.bytes ?? res.estimatedBytes ?? res.referenceBytes;
+      const verdict = res.capacity?.enoughForEstimate === true
+        ? 'looks sufficient (advisory)'
+        : res.capacity?.enoughForEstimate === false
+        ? 'low free space — check before starting'
+        : 'advisory only';
       setPreflightText(
-        `Free: ${formatBytes(res.freeBytes || res.availableBytes)} · Est: ${formatBytes(res.estimatedBytes || res.referenceBytes)} (${res.status || 'advisory'})`
+        `Free: ${avail !== null && avail !== undefined ? formatBytes(avail) : 'Unknown'} · Est: ${est ? formatBytes(est) : 'Unknown'} — ${verdict}`
       );
     } catch (err: any) {
       setPreflightText(err.message);
@@ -137,7 +144,7 @@ export function BackupsTab({
         storage: resTargetStorage || backupStorage,
       });
       const res = await api<any>(`/api/nodes/${encodeURIComponent(primaryNode)}/restore-preflight?${params}`);
-      const ok = Boolean(res.ok ?? res.compatible ?? !res.errors?.length);
+      const ok = Boolean(res.ready ?? res.ok ?? res.compatible);
       setRestoreCheck({
         ok,
         text: ok
@@ -329,8 +336,8 @@ export function BackupsTab({
         {retention?.summary && (
           <div className="flex flex-wrap gap-2 mb-3">
             <Badge tone="slate">{retention.summary.total ?? retentionItems.length} archives</Badge>
-            <Badge tone="green">{retention.summary.keep ?? 0} protected</Badge>
-            <Badge tone="amber">{retention.summary.review ?? 0} review</Badge>
+            <Badge tone="green">{(retention.summary.protectedNewest ?? 0) + (retention.summary.protectedByAge ?? 0)} protected</Badge>
+            <Badge tone="amber">{retention.summary.reviewOlder ?? 0} review</Badge>
           </div>
         )}
         {retentionItems.length ? (
@@ -353,8 +360,8 @@ export function BackupsTab({
                     <td className="py-2.5 px-3 text-[var(--text-soft)] whitespace-nowrap">{formatDateTime(a.createdAt || a.ctime)}</td>
                     <td className="py-2.5 px-3 font-mono tabular-nums text-[var(--text-muted)]">{formatBytes(a.size)}</td>
                     <td className="py-2.5 pl-3 text-right">
-                      <Badge tone={a.recommendation === 'keep' ? 'green' : 'amber'}>
-                        {a.recommendation === 'keep' ? 'Keep' : 'Review'}
+                      <Badge tone={a.retentionState === 'keep-newest' || a.retentionState === 'keep-within-age' ? 'green' : 'amber'}>
+                        {a.retentionState === 'keep-newest' ? 'Keep (newest)' : a.retentionState === 'keep-within-age' ? 'Keep (age)' : a.retentionState === 'date-unknown' ? 'Unknown date' : 'Review'}
                       </Badge>
                     </td>
                   </tr>
