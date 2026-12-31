@@ -9,6 +9,18 @@ export function pct(value: unknown, total: unknown): number {
   return t > 0 ? clampPercent((v / t) * 100) : 0;
 }
 
+/** One decimal while it matters: a quiet server uses 0.3% CPU, not 0%. */
+export function formatPercent(value: number): string {
+  if (value > 0 && value < 0.05) return '<0.1%';
+  return `${value > 0 && value < 9.95 ? value.toFixed(1) : Math.round(value)}%`;
+}
+
+/** "Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz" → "Intel Core i7-6700 @ 3.40GHz". */
+export function formatCpuModel(model?: string): string {
+  if (!model || model === 'unknown') return '';
+  return model.replace(/\((R|TM)\)/gi, '').replace(/\bCPU\b/, '').replace(/\s+/g, ' ').trim();
+}
+
 export function formatBytes(value: unknown, precision = 1): string {
   const n = Number(value || 0);
   if (!Number.isFinite(n) || n <= 0) return '0 B';
@@ -117,17 +129,20 @@ export function cn(...parts: (string | false | null | undefined)[]): string {
 }
 
 /**
- * Proxmox leaves out the time a server was off. Add empty points there, so a chart shows a gap
- * instead of a line drawn straight across it.
+ * Proxmox leaves out the time a server was off. Put an empty point there, so a chart breaks its line
+ * instead of drawing it straight across. The usual step is taken from the readings on either side:
+ * after an upgrade to Proxmox 9, older history has a much coarser step than new history.
  */
 export function withGaps<T extends { time: number }>(samples: T[]): (T | { time: number })[] {
-  const steps = samples.slice(1).map((s, i) => s.time - samples[i].time).sort((a, b) => a - b);
-  const step = steps[Math.floor(steps.length / 2)];
-  if (!(step > 0)) return samples;
+  const steps = samples.slice(1).map((s, i) => s.time - samples[i].time);
+  const usual = (from: number, to: number) => {
+    const near = steps.slice(Math.max(0, from), to).sort((a, b) => a - b);
+    return near[Math.floor(near.length / 2)] ?? 0;
+  };
   return samples.flatMap((sample, i) => {
-    const before = i ? samples[i - 1].time : sample.time;
-    const missing = Math.round((sample.time - before) / step) - 1;
-    if (missing < 2) return [sample]; // one late reading is not an outage
-    return [...Array.from({ length: Math.min(missing, 1000) }, (_, k) => ({ time: before + (k + 1) * step })), sample];
+    const gap = i ? steps[i - 1] : 0;
+    const step = i ? Math.max(usual(i - 4, i - 1), usual(i, i + 3)) : 0;
+    // One late reading is not an outage.
+    return step > 0 && gap >= 2.5 * step ? [{ time: sample.time - gap / 2 }, sample] : [sample];
   });
 }

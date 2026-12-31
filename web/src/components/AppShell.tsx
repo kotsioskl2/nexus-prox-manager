@@ -19,7 +19,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { cn } from '../lib/format';
+import { cn, formatPercent } from '../lib/format';
 import { ACCENTS, SURFACES, type AccentId, type DensityMode, type SurfaceTheme } from '../lib/theme';
 import { BrandMark } from './LoginView';
 import { Button } from './ui';
@@ -40,7 +40,7 @@ export const CONNECTION_STYLE: Record<ConnectionState, { label: string; dot: str
   paused: { label: 'Refresh paused', dot: 'bg-slate-400', ring: 'shadow-[0_0_0_4px_rgba(148,163,184,0.16)]' },
   connecting: { label: 'Connecting…', dot: 'bg-amber-400', ring: 'shadow-[0_0_0_4px_rgba(251,191,36,0.16)]' },
   offline: { label: 'Offline', dot: 'bg-rose-400', ring: 'shadow-[0_0_0_4px_rgba(251,113,133,0.16)]' },
-  lost: { label: 'Not responding', dot: 'bg-rose-400', ring: 'shadow-[0_0_0_4px_rgba(251,113,133,0.16)]' },
+  lost: { label: 'No live data', dot: 'bg-rose-400', ring: 'shadow-[0_0_0_4px_rgba(251,113,133,0.16)]' },
 };
 
 const NAV_ITEMS: { id: ViewId; label: string; short: string; icon: React.ComponentType<{ className?: string }>; section: 'main' | 'more' }[] = [
@@ -89,6 +89,7 @@ export function AppShell({
   cpuPct = null,
   memPct = 0,
   alerts = [],
+  alertsNote = '',
   updateAvailable = false,
   latestVersion = '',
   onAcknowledgeAlert,
@@ -118,6 +119,8 @@ export function AppShell({
   cpuPct?: number | null;
   memPct?: number;
   alerts?: ShellAlert[];
+  /** Why the alert list may be incomplete; empty when it is up to date. */
+  alertsNote?: string;
   updateAvailable?: boolean;
   latestVersion?: string;
   onAcknowledgeAlert?: (id: string) => void;
@@ -263,7 +266,7 @@ export function AppShell({
                 )}
               >
                 <div>
-                  <div className="flex justify-between mb-1"><span>CPU</span><span>{Math.round(cpuPct)}%</span></div>
+                  <div className="flex justify-between mb-1"><span>CPU</span><span>{formatPercent(cpuPct)}</span></div>
                   <div className="h-1 rounded-full bg-slate-500/20 overflow-hidden">
                     <div className="h-full accent-bar transition-all duration-500" style={{ width: `${Math.min(100, Math.max(0, cpuPct))}%` }} />
                   </div>
@@ -343,7 +346,7 @@ export function AppShell({
                         Alerts &amp; updates
                       </span>
                       <span className="text-[11px] text-[var(--text-muted)]">
-                        {badgeCount === 0 ? 'All calm' : `${badgeCount} item${badgeCount === 1 ? '' : 's'}`}
+                        {badgeCount ? `${badgeCount} item${badgeCount === 1 ? '' : 's'}` : alertsNote ? '' : 'All calm'}
                       </span>
                     </div>
                     {updateAvailable && (
@@ -363,7 +366,7 @@ export function AppShell({
                         </div>
                       </button>
                     )}
-                    {alerts.length > 0 ? (
+                    {alerts.length > 0 && (
                       <div className="space-y-2 max-h-64 overflow-y-auto">
                         {alerts.slice(0, 8).map((a) => (
                           <div
@@ -388,11 +391,12 @@ export function AppShell({
                           </div>
                         ))}
                       </div>
-                    ) : !updateAvailable ? (
+                    )}
+                    {(alertsNote || badgeCount === 0) && (
                       <div className="py-5 text-center text-xs text-[var(--text-muted)]">
-                        Everything looks calm — no active alerts.
+                        {alertsNote || 'Everything looks calm — no active alerts.'}
                       </div>
-                    ) : null}
+                    )}
                   </div>
                 </>
               )}

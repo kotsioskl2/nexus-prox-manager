@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_POWER_CONFIG, estimateCost, estimateWallWatts } from '../lib/power';
 import type { OverviewResponse, ProxmoxResource } from '../types';
@@ -26,7 +26,7 @@ const overview = (resources: ProxmoxResource[] = [pool('local-lvm', 42)]): Overv
   version: { version: '9.1' },
   nodes: [
     { node: 'dead', status: 'offline' },
-    { node: 'pve', status: 'online', cpu: 0.44, maxcpu: 6, details: { cpu: 0.44, cpus: 6 } },
+    { node: 'pve', status: 'online', cpu: 0.44, maxcpu: 6, details: { cpu: 0.44 } },
   ],
   resources,
   tasks: [
@@ -80,6 +80,56 @@ describe('OverviewView', () => {
     render(view());
     const monthly = estimateCost(estimateWallWatts(6, DEFAULT_POWER_CONFIG), DEFAULT_POWER_CONFIG).monthlyEur;
     expect(await screen.findByText(`31.2 W now · €${monthly.toFixed(2)}/mo`)).toBeInTheDocument();
+  });
+
+  it('gives no monthly cost while the average load is unknown', async () => {
+    const failing = { body: { error: 'Timed out connecting to Proxmox.' }, status: 502 };
+    fakeNexus({ '/api/nodes/pve/rrd?timeframe=month': failing, '/api/nodes/pve/rrd?timeframe=day': failing });
+    render(view());
+    await screen.findByText('Up to date');
+    expect(screen.getByText('31.2 W now')).toBeInTheDocument();
+    expect(screen.queryByText(/€/)).toBeNull();
+  });
+
+  it('names the month when the electricity rates are old', async () => {
+    localStorage.setItem('nexus_power_cfg_v3', JSON.stringify({ ...DEFAULT_POWER_CONFIG, tariffMonth: '2025-01' }));
+    fakeNexus();
+    render(view());
+    expect(screen.getByText('Est. power · Jan 2025 rates')).toBeInTheDocument();
+    localStorage.clear();
+    await screen.findByText('Up to date');
+  });
+
+  it("never shows one period's numbers under another", async () => {
+    fakeNexus({ '/api/nodes/pve/rrd?timeframe=week': { body: { error: 'Timed out connecting to Proxmox.' }, status: 502 } });
+    render(view());
+    await screen.findByText('9.2%');
+    fireEvent.click(screen.getByRole('button', { name: '7d' }));
+    expect(screen.queryByText('9.2%')).toBeNull();
+    expect(screen.getByText('Loading history…')).toBeInTheDocument();
+    expect(await screen.findByText('History unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('9.2%')).toBeNull();
+  });
+
+  it('shows the processor, and the CPU of each guest', async () => {
+    fakeNexus();
+    const guest = (vmid: number, extra: Partial<ProxmoxResource>): ProxmoxResource => ({ id: `lxc/${vmid}`, type: 'lxc', node: 'pve', vmid, name: `ct${vmid}`, maxmem: 2 * GB, ...extra });
+    const guests = [guest(100, { status: 'running', cpu: 0.0123, maxcpu: 2, mem: 0.5 * GB }), guest(101, { status: 'stopped', cpu: 0, maxcpu: 1 })];
+    const cpuinfo = { model: 'Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz', sockets: 1, cores: 4, cpus: 8 };
+    render(view({ overview: { ...overview(guests), nodes: [{ node: 'pve', status: 'online', maxcpu: 8, details: { cpu: 0.0031, cpuinfo } }] } }));
+    await screen.findByText('Up to date');
+    expect(screen.getByText('Processor').closest('section')).toHaveTextContent('0.3%CPU4 cores · 8 threadsIntel Core i7-6700 @ 3.40GHz');
+    expect(screen.getByText('CPU 1.2% of 2 cores')).toBeInTheDocument();
+    expect(screen.getByText('RAM 25% of 2.0 GB')).toBeInTheDocument();
+    expect(screen.getByText('CPU 1 core')).toBeInTheDocument();
+    expect(screen.getByText('RAM 2.0 GB')).toBeInTheDocument();
+  });
+
+  it('names nodes that are offline', async () => {
+    fakeNexus();
+    render(view());
+    expect(screen.getByText('dead is offline.')).toBeInTheDocument();
+    await screen.findByText('Up to date');
   });
 
   it('uses the server summary for the history numbers', async () => {
@@ -136,6 +186,7 @@ describe('OverviewView', () => {
   it.each([
     [['PASSED', 'FAILED!'], '1 of 2 failing', 'text-rose-400'],
     [['PASSED', 'UNKNOWN'], '1 healthy · 1 unknown', 'text-emerald-400'],
+    [['UNKNOWN'], '1 disk found', 'text-[var(--text-muted)]'],
   ])('describes disks reporting %s as "%s"', async (healths, text, colour) => {
     fakeNexus({ '/api/nodes/pve/inventory': { body: { disks: healths.map((health) => ({ health, smart: { health, temperature: null } })) } } });
     render(view());
@@ -159,7 +210,7 @@ describe('OverviewView', () => {
     render(view({ overview: { ...overview(), nodes: [{ node: 'pve', status: 'online', details: null }] } }));
     await screen.findByText('Up to date');
     expect(screen.getByText('Processor').closest('section')).toHaveTextContent('—CPU');
-    expect(screen.getByText('Est. power').closest('button')).toHaveTextContent('Est. power—');
+    expect(screen.getByText(/^Est\. power/).closest('button')).toHaveTextContent(/—$/);
   });
 
   it('colours failed tasks red', async () => {

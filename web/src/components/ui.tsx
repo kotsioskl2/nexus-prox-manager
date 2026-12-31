@@ -94,7 +94,7 @@ export function CardHeader({
   className?: string;
 }) {
   return (
-    <div className={cn('flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-4 mb-4', className)}>
+    <div className={cn('flex flex-wrap sm:flex-nowrap items-start justify-between gap-3 sm:gap-4 mb-4', className)}>
       <div className="min-w-0">
         {eyebrow && (
           <div className="font-mono text-[11px] font-medium uppercase tracking-[0.12em] accent-text mb-1">

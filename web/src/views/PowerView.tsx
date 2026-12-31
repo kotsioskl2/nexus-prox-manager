@@ -23,12 +23,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { cn, pickPrimaryNode, withGaps } from '../lib/format';
+import { cn, formatDateTime, formatPercent, pickPrimaryNode, withGaps } from '../lib/format';
 import {
   DAYS_PER_MONTH,
   DEFAULT_POWER_CONFIG,
   HARDWARE_PRESETS,
   UPS_PRESETS,
+  applyTariff,
   computeEffectiveRateEur,
   estimateCost,
   estimateWallWatts,
@@ -37,14 +38,17 @@ import {
   hasCpuReading,
   isTariffOutdated,
   nodeCpuPercent,
+  runningGuests,
   runningHours,
   splitGuestPower,
   upsRuntimeMinutes,
   type PowerConfig,
 } from '../lib/power';
-import { useCpuHistory, usePowerConfig } from '../lib/usePower';
+import { billedCpuPercent, useCpuHistory, useGuestAverages, usePowerConfig } from '../lib/usePower';
+import type { ConnectionState } from '../components/AppShell';
+import { timeAxis, timeLabel } from '../components/Charts';
 import { Badge, Button, Card, CardHeader, Field, Meter } from '../components/ui';
-import type { OverviewResponse } from '../types';
+import type { OverviewResponse, ProxmoxNode, ProxmoxResource } from '../types';
 
 const EAC_URL = 'https://www.eac.com.cy/EN/RegulatedActivities/Supply/tariffs/Pages/Fuel-price-adjustment.aspx';
 
@@ -62,11 +66,59 @@ function describeAverage(measured: boolean, average: { days: number } | null): s
   return hours >= 48 ? `the last ${Math.round(average.days)} days` : `the last ${hours} hours`;
 }
 
+/** One line per running guest, and one for the rest of the bill. */
+function GuestPower({
+  node,
+  guests,
+  cfg,
+  avgCpuPct,
+  liveWatts,
+  monthlyEur,
+}: {
+  node: ProxmoxNode;
+  guests: ProxmoxResource[];
+  cfg: PowerConfig;
+  avgCpuPct: number | null;
+  liveWatts: number;
+  monthlyEur: number | null;
+}) {
+  const rows = splitGuestPower(node, guests, cfg, avgCpuPct, useGuestAverages(guests));
+  const euro = (value: number | null) => (value === null ? '€—' : `€${value.toFixed(2)}/mo`);
+  const restWatts = rows.reduce((rest, r) => rest - r.watts, liveWatts);
+  const restEur = rows.reduce<number | null>((rest, r) => (rest === null || r.monthEur === null ? null : rest - r.monthEur), monthlyEur);
+  if (!rows.length) return <p className="text-xs text-[var(--text-muted)]">No running guests reported.</p>;
+  return (
+    <div className="space-y-3">
+      {rows.map(({ guest: g, share, watts, monthEur }) => (
+        <div key={g.id || `${g.type}:${g.node}:${g.vmid}`} className="space-y-1">
+          <div className="flex items-center justify-between text-xs gap-2">
+            <span className="font-medium text-[var(--text)] truncate">{g.name || `${g.type.toUpperCase()} ${g.vmid}`}</span>
+            <span className="font-mono text-[var(--text-muted)] tabular-nums shrink-0">
+              {watts.toFixed(1)}W · {euro(monthEur)}
+            </span>
+          </div>
+          <Meter value={share} tone="cyan" />
+        </div>
+      ))}
+      <div className="flex items-center justify-between text-xs gap-2 pt-2 border-t border-[var(--border)]">
+        <span className="text-[var(--text-muted)]">Server itself and everything else</span>
+        <span className="font-mono text-[var(--text-muted)] tabular-nums shrink-0">
+          {Math.max(0, restWatts).toFixed(1)}W · {euro(restEur && Math.max(0, restEur))}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function PowerView({
   overview,
+  connection,
+  lastUpdated,
   toast,
 }: {
   overview: OverviewResponse | null;
+  connection: ConnectionState;
+  lastUpdated: number | null;
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }) {
   const { cfg, setCfg, syncing, syncTariff, sourceUrl } = usePowerConfig();
@@ -81,26 +133,40 @@ export function PowerView({
 
   async function syncNow() {
     try {
-      const { source, tariff } = await syncTariff(true);
-      const month = formatTariffMonth(tariff.effectiveMonth);
-      if (source === 'remote') toast(`Newest published rates loaded (${month}).`);
-      else toast(`Could not go online, so this uses the ${month} rates that came with NEXUS.`, 'info');
+      const { online, tariff } = await syncTariff(true);
+      const month = formatTariffMonth(applyTariff(cfg, tariff).tariffMonth);
+      if (online) toast(`Newest published rates loaded (${month}).`);
+      else toast(`Could not go online, so this uses the ${month} rates.`, 'info');
     } catch (err: any) {
       toast(err?.message || 'Could not update ΑΗΚ rate.', 'error');
     }
   }
 
   const node = pickPrimaryNode(overview?.nodes);
-  const { day, average } = useCpuHistory(node?.node);
+  const history = useCpuHistory(node?.node);
+  const { day } = history;
   const measured = cfg.mode === 'measured';
-  const ready = measured || hasCpuReading(node);
-  const show = (text: string) => (ready ? text : '—');
+  const wattsKnown = measured || hasCpuReading(node);
+  const showWatts = (text: string) => (wattsKnown ? text : '—');
 
   const liveCpuPct = nodeCpuPercent(node);
-  const avgCpuPct = average?.cpuPercent ?? liveCpuPct;
+  const avgCpuPct = billedCpuPercent(history, node);
+  // The cost needs a long-run average. This second's load says little about a month, so never pass it off as one.
+  const costKnown = measured || avgCpuPct !== null;
+  const showCost = (text: string) => (costKnown ? text : '—');
+  const costNote = costKnown
+    ? ''
+    : !node
+    ? 'Nothing loaded yet.'
+    : history.state === 'loading'
+    ? 'Loading your CPU history…'
+    : history.state === 'failed'
+    ? "Couldn't load your CPU history. Trying again…"
+    : "Proxmox isn't reporting CPU use.";
   const liveWatts = estimateWallWatts(liveCpuPct, cfg);
-  const avgWatts = estimateWallWatts(avgCpuPct, cfg);
-  const averageLabel = describeAverage(measured, average);
+  const avgWatts = estimateWallWatts(avgCpuPct ?? 0, cfg);
+  const averageLabel = describeAverage(measured, history.average);
+  const wattsWhen = connection === 'online' ? 'right now' : lastUpdated ? `at ${formatDateTime(lastUpdated)}` : '';
   const rate = computeEffectiveRateEur(cfg);
   const cost = estimateCost(avgWatts, cfg);
   const hours = runningHours(cfg);
@@ -109,8 +175,8 @@ export function PowerView({
 
   const powerSeries = useMemo(
     () =>
-      withGaps(day.filter((s) => s.cpuPercent != null)).map((s) => ({
-        label: new Date(s.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      withGaps((day || []).filter((s) => s.cpuPercent != null)).map((s) => ({
+        time: s.time,
         watts: 'cpuPercent' in s ? estimateWallWatts(Number(s.cpuPercent), cfg) : null,
       })),
     [day, cfg]
@@ -120,15 +186,11 @@ export function PowerView({
   const yearlyKgCo2 = (cost.yearlyKwh * Math.max(0, Number(cfg.carbonGPerKwh) || 0)) / 1000;
   const upsMinutes = upsRuntimeMinutes(liveWatts, cfg);
 
-  const guestRows = splitGuestPower(node, overview?.resources || [], avgCpuPct, cfg);
-  const hostWatts = Math.max(0, liveWatts - guestRows.reduce((sum, r) => sum + r.watts, 0));
-  const hostEur = Math.max(0, cost.monthlyEur - guestRows.reduce((sum, r) => sum + r.monthEur, 0));
-
   function copySummary() {
     const text = [
       `NEXUS Power Summary (${node?.node || 'Proxmox'})`,
       `Mode: ${measured ? 'Smart plug (fixed watts)' : 'Estimated from CPU load'}`,
-      `Power draw: ${liveWatts.toFixed(1)} W now · ${avgWatts.toFixed(1)} W average (${averageLabel})`,
+      `Power draw: ${liveWatts.toFixed(1)} W ${wattsWhen} · ${avgWatts.toFixed(1)} W average (${averageLabel})`,
       cfg.tariffMode === 'flat'
         ? `Flat rate: €${formatRateEur(rate.allInPerKwh)}/kWh`
         : `Cyprus ΑΗΚ rate: €${formatRateEur(rate.allInPerKwh)}/kWh${cfg.tariffMonth ? ` (${formatTariffMonth(cfg.tariffMonth)})` : ''}`,
@@ -171,7 +233,7 @@ export function PowerView({
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={copySummary}>
+          <Button variant="secondary" size="sm" disabled={!wattsKnown || !costKnown} onClick={copySummary}>
             <Copy className="w-3.5 h-3.5" /> Copy summary
           </Button>
           <Button
@@ -196,41 +258,43 @@ export function PowerView({
             <Euro className="w-4 h-4 text-amber-400" />
           </div>
           <div className="flex items-baseline gap-1 mb-2">
-            <span className="text-4xl font-semibold tabular-nums text-[var(--text)]">{show(`€${cost.monthlyEur.toFixed(2)}`)}</span>
+            <span className="text-4xl font-semibold tabular-nums text-[var(--text)]">{showCost(`€${cost.monthlyEur.toFixed(2)}`)}</span>
           </div>
           <div className="text-xs text-[var(--text-muted)] tabular-nums">
-            {show(`€${cost.dailyEur.toFixed(2)} / day · €${cost.yearlyEur.toFixed(2)} / year`)}
+            {costNote || `€${cost.dailyEur.toFixed(2)} / day · €${cost.yearlyEur.toFixed(2)} / year`}
           </div>
         </Card>
 
         <Card className="p-5">
           <div className="flex items-center justify-between text-[var(--text-soft)] mb-3">
-            <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Adds to 2-month ΑΗΚ bill</span>
+            <span className="font-mono text-[11px] uppercase tracking-[0.12em]">
+              {rate.fixedPerMonthEur > 0 ? '2-month ΑΗΚ bill, fixed fees included' : 'Adds to 2-month ΑΗΚ bill'}
+            </span>
             <Euro className="w-4 h-4 accent-text" />
           </div>
           <div className="flex items-baseline gap-1 mb-2">
-            <span className="text-4xl font-semibold tabular-nums text-[var(--text)]">{show(`€${cost.biMonthlyEur.toFixed(2)}`)}</span>
+            <span className="text-4xl font-semibold tabular-nums text-[var(--text)]">{showCost(`€${cost.biMonthlyEur.toFixed(2)}`)}</span>
           </div>
           <div className="text-xs text-[var(--text-muted)] tabular-nums">
-            {show(`${cost.biMonthlyKwh.toFixed(1)} kWh · `)}€{formatRateEur(rate.allInPerKwh)} / kWh
+            {costKnown && `${cost.biMonthlyKwh.toFixed(1)} kWh · `}€{formatRateEur(rate.allInPerKwh)} / kWh
           </div>
         </Card>
 
         <Card className="p-5">
           <div className="flex items-center justify-between text-[var(--text-soft)] mb-3">
-            <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Power right now</span>
+            <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Power {wattsWhen}</span>
             <Zap className="w-4 h-4 accent-text" />
           </div>
           <div className="flex items-baseline gap-1.5 mb-2">
-            <span className="text-4xl font-semibold tabular-nums text-[var(--text)]">{show(liveWatts.toFixed(1))}</span>
+            <span className="text-4xl font-semibold tabular-nums text-[var(--text)]">{showWatts(liveWatts.toFixed(1))}</span>
             <span className="text-sm text-[var(--text-muted)]">W</span>
           </div>
           <Meter
-            value={ready ? (liveWatts / Math.max(1, measured ? Math.max(liveWatts, 100) : estimateWallWatts(100, cfg))) * 100 : 0}
+            value={wattsKnown ? (liveWatts / Math.max(1, measured ? Math.max(liveWatts, 100) : estimateWallWatts(100, cfg))) * 100 : 0}
             tone="cyan"
           />
           <div className="text-xs text-[var(--text-soft)] mt-2.5 tabular-nums">
-            {measured ? 'Fixed smart-plug number' : show(`CPU ${Math.round(liveCpuPct)}% · average ${avgWatts.toFixed(1)} W`)}
+            {measured ? 'Fixed smart-plug number' : showWatts(`CPU ${formatPercent(liveCpuPct)}${costKnown ? ` · average ${avgWatts.toFixed(1)} W` : ''}`)}
           </div>
         </Card>
       </div>
@@ -297,9 +361,14 @@ export function PowerView({
             </div>
             <p className="text-xs text-[var(--text-muted)] leading-relaxed">
               Assumes <strong>{cfg.idleWatts} W</strong> when idle up to <strong>{cfg.loadWatts} W</strong> at full CPU
-              {cfg.extraWatts > 0 ? ` (+${cfg.extraWatts} W for extra drives)` : ''}, before power-supply losses. Costs use the
-              average over {averageLabel}: <strong>{show(`${avgWatts.toFixed(1)} W`)}</strong> running {hours}h/day, or{' '}
-              <strong>{show(`${cost.monthlyKwh.toFixed(1)} kWh/month`)}</strong>. This is worked out from CPU load, not
+              {cfg.extraWatts > 0 ? ` (+${cfg.extraWatts} W for extra drives)` : ''}, before power-supply losses.{' '}
+              {costNote || (
+                <>
+                  Costs use the average over {averageLabel}: <strong>{avgWatts.toFixed(1)} W</strong> running {hours}h/day, or{' '}
+                  <strong>{cost.monthlyKwh.toFixed(1)} kWh/month</strong>.
+                </>
+              )}{' '}
+              This is worked out from CPU load, not
               measured; a smart plug is the only way to know exactly.
             </p>
           </div>
@@ -358,13 +427,7 @@ export function PowerView({
                   </linearGradient>
                 </defs>
                 <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
-                <XAxis
-                  dataKey="label"
-                  tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
-                  axisLine={false}
-                  tickLine={false}
-                  minTickGap={40}
-                />
+                <XAxis {...timeAxis('day')} />
                 <YAxis
                   tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
                   axisLine={false}
@@ -379,6 +442,7 @@ export function PowerView({
                     color: 'var(--text)',
                     fontSize: '12px',
                   }}
+                  labelFormatter={timeLabel}
                   formatter={(v: any) => [`${Number(v).toFixed(1)} W`, 'Power']}
                 />
                 <Area
@@ -386,6 +450,7 @@ export function PowerView({
                   dataKey="watts"
                   stroke="var(--accent)"
                   strokeWidth={1.9}
+                  strokeLinecap="round"
                   fill="url(#nxPowerGrad)"
                   dot={false}
                 />
@@ -394,7 +459,13 @@ export function PowerView({
           </div>
         ) : (
           <div className="py-10 text-center text-sm text-[var(--text-muted)] rounded-xl border border-dashed border-[var(--border-strong)]">
-            Proxmox has no CPU history for the last 24 hours yet.
+            {day
+              ? 'Proxmox has no CPU history for the last 24 hours yet.'
+              : !node
+              ? 'Nothing loaded yet.'
+              : history.state === 'loading'
+              ? 'Loading the last 24 hours…'
+              : "Couldn't load the last 24 hours. Trying again…"}
           </div>
         )}
       </Card>
@@ -684,30 +755,21 @@ export function PowerView({
                 <CardHeader
                   eyebrow="Guests"
                   title="Which uses more power?"
-                  description="CPU-driven power of each guest right now, and its share of the monthly cost."
+                  description={`Watts from CPU work ${wattsWhen}. The cost uses each guest's own average of the last 30 days.`}
                 />
-                {guestRows.length ? (
-                  <div className="space-y-3">
-                    {guestRows.map(({ guest: g, share, watts, monthEur }) => (
-                      <div key={g.id || `${g.type}:${g.node}:${g.vmid}`} className="space-y-1">
-                        <div className="flex items-center justify-between text-xs gap-2">
-                          <span className="font-medium text-[var(--text)] truncate">{g.name || `${g.type.toUpperCase()} ${g.vmid}`}</span>
-                          <span className="font-mono text-[var(--text-muted)] tabular-nums shrink-0">
-                            {watts.toFixed(1)}W · €{monthEur.toFixed(2)}/mo
-                          </span>
-                        </div>
-                        <Meter value={share} tone="cyan" />
-                      </div>
-                    ))}
-                    <div className="flex items-center justify-between text-xs gap-2 pt-2 border-t border-[var(--border)]">
-                      <span className="text-[var(--text-muted)]">Server itself, even when idle</span>
-                      <span className="font-mono text-[var(--text-muted)] tabular-nums shrink-0">
-                        {hostWatts.toFixed(1)}W · €{hostEur.toFixed(2)}/mo
-                      </span>
-                    </div>
-                  </div>
+                {node && hasCpuReading(node) ? (
+                  <GuestPower
+                    node={node}
+                    guests={runningGuests(node, overview?.resources || [])}
+                    cfg={cfg}
+                    avgCpuPct={avgCpuPct}
+                    liveWatts={liveWatts}
+                    monthlyEur={costKnown ? cost.monthlyEur : null}
+                  />
                 ) : (
-                  <p className="text-xs text-[var(--text-muted)]">No running guests reported.</p>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    {node ? "Proxmox isn't reporting CPU use, so the power can't be split between guests." : 'Nothing loaded yet.'}
+                  </p>
                 )}
               </Card>
 
@@ -782,9 +844,9 @@ export function PowerView({
                   <div className="p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-center">
                     <div className="font-mono text-[11px] uppercase text-[var(--text-soft)]">Est. runtime</div>
                     <div className="text-xl font-semibold tabular-nums accent-text mt-1">
-                      {show(upsMinutes >= 60 ? `~${Math.floor(upsMinutes / 60)}h ${upsMinutes % 60}m` : `~${upsMinutes} min`)}
+                      {showWatts(upsMinutes >= 60 ? `~${Math.floor(upsMinutes / 60)}h ${upsMinutes % 60}m` : `~${upsMinutes} min`)}
                     </div>
-                    <div className="text-[11px] text-[var(--text-soft)] mt-0.5">at {show(liveWatts.toFixed(1))} W</div>
+                    <div className="text-[11px] text-[var(--text-soft)] mt-0.5">at {showWatts(liveWatts.toFixed(1))} W</div>
                   </div>
                 </div>
               </Card>
@@ -793,8 +855,8 @@ export function PowerView({
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-soft)] leading-relaxed px-1">
               <Leaf className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>
-                Est. carbon footprint: <strong>{show(`${yearlyKgCo2.toFixed(0)} kg CO₂/yr`)}</strong>
-                {ready && ` (~${(yearlyKgCo2 / 21).toFixed(1)} trees)`}. The 5% VAT rate runs until 31 Mar 2027. These settings are
+                Est. carbon footprint: <strong>{showCost(`${yearlyKgCo2.toFixed(0)} kg CO₂/yr`)}</strong>
+                {costKnown && ` (~${(yearlyKgCo2 / 21).toFixed(1)} trees)`}. The 5% VAT rate runs until 31 Mar 2027. These settings are
                 saved in this browser only.
               </span>
             </div>

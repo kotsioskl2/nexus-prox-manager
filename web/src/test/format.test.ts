@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDateTime, withGaps } from '../lib/format';
+import { formatCpuModel, formatDateTime, formatPercent, withGaps } from '../lib/format';
 
 const MINUTE = 60_000;
 const at = (...minutes: number[]) => minutes.map((m) => ({ time: m * MINUTE, cpu: 5 }));
@@ -12,12 +12,38 @@ describe('formatDateTime', () => {
   });
 });
 
+describe('CPU texts', () => {
+  it.each([[0, '0%'], [0.02, '<0.1%'], [0.31, '0.3%'], [2.94, '2.9%'], [9.97, '10%'], [44.4, '44%'], [100, '100%']])('writes %s as %s', (value, text) => {
+    expect(formatPercent(value)).toBe(text);
+  });
+
+  it.each([
+    ['Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz', 'Intel Core i7-6700 @ 3.40GHz'],
+    ['AMD Ryzen 5 5600G with Radeon Graphics', 'AMD Ryzen 5 5600G with Radeon Graphics'],
+    ['unknown', ''],
+    [undefined, ''],
+  ])('shortens the processor name %s', (model, text) => {
+    expect(formatCpuModel(model)).toBe(text);
+  });
+});
+
 describe('withGaps', () => {
-  it('adds empty points for the time a server was off, spaced like the real ones', () => {
-    const points = withGaps(at(0, 1, 2, 3, 63, 64, 65, 66));
-    expect(points).toHaveLength(67);
-    expect(points.map((p) => p.time / MINUTE)).toEqual(Array.from({ length: 67 }, (_, i) => i));
-    expect(points.filter((p) => 'cpu' in p)).toHaveLength(8);
+  const breaks = (...minutes: number[]) => withGaps(at(...minutes)).filter((p) => !('cpu' in p)).map((p) => p.time / MINUTE);
+
+  it('breaks the line where a server was off', () => {
+    expect(withGaps(at(0, 1, 2, 3, 63, 64, 65, 66)).map((p) => p.time / MINUTE)).toEqual([0, 1, 2, 3, 33, 63, 64, 65, 66]);
+    expect(breaks(0, 1, 2, 3, 63, 64, 65, 66)).toEqual([33]);
+  });
+
+  it('sees both outages around a single reading', () => {
+    expect(breaks(0, 1, 2, 3, 13, 33, 34, 35, 36)).toEqual([8, 23]);
+  });
+
+  it('keeps the coarse history from before a Proxmox 9 upgrade, and still finds an outage on either side', () => {
+    const old = [0, 720, 1440, 2160, 2880, 3600];
+    const recent = [3630, 3660, 3690, 3720, 3750];
+    expect(breaks(...old, ...recent)).toEqual([]);
+    expect(breaks(0, 720, 1440, 2160, 5040, 5760, 6480, 6510, 6540, 6570, 6600, 6900, 6930, 6960)).toEqual([3600, 6750]);
   });
 
   it('leaves a history with one late or missing reading alone', () => {

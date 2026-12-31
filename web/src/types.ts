@@ -36,13 +36,13 @@ export interface StatusResponse {
   alertMemoryThreshold: number;
   alertStorageThreshold?: number;
   timezone?: string;
+  pveTimeoutMs?: number;
   trustProxy?: boolean;
   activeSessions?: number;
 }
 
 export interface NodeDetails {
   cpu?: number;
-  cpus?: number;
   cpuinfo?: { model?: string; cpus?: number; cores?: number; sockets?: number };
   memory?: { used?: number; total?: number; free?: number };
   swap?: { used?: number; total?: number };

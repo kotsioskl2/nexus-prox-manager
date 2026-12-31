@@ -1,6 +1,6 @@
 /** Power and cost maths shared by the Overview tile and the Power & Cost page, so both always agree. */
 import type { ProxmoxNode, ProxmoxResource } from '../types';
-import { isTemplate } from './format';
+import { isGuest, isRunning } from './format';
 
 export interface PowerConfig {
   mode: 'estimate' | 'measured';
@@ -79,7 +79,7 @@ const UPS_OVERHEAD_WATTS = 5;
 
 export const DAYS_PER_MONTH = 365.25 / 12;
 
-const STORAGE_KEY = 'nexus_power_cfg_v3';
+export const POWER_STORAGE_KEY = 'nexus_power_cfg_v3';
 const OLD_STORAGE_KEYS = ['nexus_power_cfg_v2', 'nexus_power_cfg_v1'];
 /** v1/v2 stored the UPS watt rating as if it were battery energy. */
 const OLD_UPS_WH: Record<number, number> = { 300: 84, 360: 84, 420: 108, 550: 168, 820: 216 };
@@ -94,7 +94,7 @@ const clamp = (value: number, min: number, max: number) => Math.max(min, Math.mi
 
 export function loadPowerConfig(): PowerConfig {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(POWER_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') return { ...DEFAULT_POWER_CONFIG, ...parsed };
@@ -123,7 +123,7 @@ export function loadPowerConfig(): PowerConfig {
 
 export function savePowerConfig(cfg: PowerConfig): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    localStorage.setItem(POWER_STORAGE_KEY, JSON.stringify(cfg));
   } catch {
     // ignore storage errors
   }
@@ -146,16 +146,13 @@ export interface EacTariff {
   vatPct: number;
   fixedSupplyBiMonthly: number;
   fixedMeterBiMonthly: number;
-  carbonGPerKwh: number;
   sourceUrl?: string;
 }
 
+/** Newer saved rates are kept: without internet, NEXUS can only offer the older ones it came with. */
 export function applyTariff(cfg: PowerConfig, tariff: EacTariff): PowerConfig {
-  return {
-    ...cfg,
-    ...pickRates({ ...tariff, tariffMonth: tariff.effectiveMonth || '' }),
-    carbonGPerKwh: num(tariff.carbonGPerKwh, cfg.carbonGPerKwh),
-  };
+  const tariffMonth = tariff.effectiveMonth || '';
+  return tariffMonth < cfg.tariffMonth ? cfg : { ...cfg, ...pickRates({ ...tariff, tariffMonth }) };
 }
 
 /** Current month in Cyprus as "YYYY-MM". */
@@ -273,41 +270,54 @@ export function nodeCpuPercent(node?: ProxmoxNode | null): number {
   return clamp(num(value) * 100, 0, 100);
 }
 
-export interface GuestPowerRow {
-  guest: ProxmoxResource;
-  share: number;
-  watts: number;
-  monthEur: number;
+export const guestPath = (g: ProxmoxResource) => `${g.node}/${g.type}/${g.vmid}`;
+
+export function runningGuests(node: ProxmoxNode | undefined, resources: ProxmoxResource[]): ProxmoxResource[] {
+  return resources.filter((r) => isGuest(r) && isRunning(r.status) && (!node?.node || r.node === node.node));
 }
 
 /**
- * Split the CPU-driven watts between the guests running on this node.
- * Proxmox reports guest CPU relative to the guest's own cores, so weigh it by core count.
+ * Each guest's part (0–1) of the CPU work on this node. Proxmox reports guest CPU relative to the guest's own
+ * cores, so weigh it by core count. Whatever the guests don't account for is the Proxmox host itself.
+ */
+function cpuShares(node: ProxmoxNode | undefined, guests: ProxmoxResource[], hostCpuPct: number, cpuOf: (g: ProxmoxResource) => unknown): number[] {
+  const cores = guests.map((g) => nonNeg(cpuOf(g)) * Math.max(1, num(g.maxcpu, 1)));
+  const hostCores = (hostCpuPct / 100) * num(node?.maxcpu ?? node?.details?.cpuinfo?.cpus);
+  const total = Math.max(hostCores, cores.reduce((sum, c) => sum + c, 0));
+  return cores.map((c) => (total > 0 ? c / total : 0));
+}
+
+export interface GuestPowerRow {
+  guest: ProxmoxResource;
+  /** Share of the CPU work right now, in %. */
+  share: number;
+  watts: number;
+  /** Null while the guest's own average isn't known. */
+  monthEur: number | null;
+}
+
+/**
+ * Split the CPU-driven part of the power between running guests: watts by what each one does right now,
+ * the monthly cost by its own long-run average, so a quiet second doesn't make a busy guest look free.
  */
 export function splitGuestPower(
   node: ProxmoxNode | undefined,
-  resources: ProxmoxResource[],
-  avgCpuPct: number,
-  cfg: PowerConfig
+  guests: ProxmoxResource[],
+  cfg: PowerConfig,
+  avgCpuPct: number | null,
+  guestAverages: Map<string, number>
 ): GuestPowerRow[] {
-  const running = resources.filter(
-    (r) =>
-      (r.type === 'qemu' || r.type === 'lxc') &&
-      !isTemplate(r) &&
-      String(r.status || '').toLowerCase() === 'running' &&
-      (!node?.node || r.node === node.node)
-  );
-  const coresUsed = (r: ProxmoxResource) => nonNeg(r.cpu) * Math.max(1, num(r.maxcpu, 1));
   const liveCpu = nodeCpuPercent(node);
-  const nodeCores = num(node?.maxcpu ?? node?.details?.cpuinfo?.cpus);
-  // Whatever the guests don't account for is the Proxmox host itself.
-  const totalCores = Math.max((liveCpu / 100) * nodeCores, running.reduce((sum, r) => sum + coresUsed(r), 0));
-  const rate = computeEffectiveRateEur(cfg).allInPerKwh;
-  return running
-    .map((guest) => {
-      const share = totalCores > 0 ? coresUsed(guest) / totalCores : 0;
-      const avgKwh = (activeWallWatts(avgCpuPct, cfg) * share * runningHours(cfg) * DAYS_PER_MONTH) / 1000;
-      return { guest, share: share * 100, watts: activeWallWatts(liveCpu, cfg) * share, monthEur: avgKwh * rate };
-    })
-    .sort((a, b) => b.watts - a.watts);
+  const now = cpuShares(node, guests, liveCpu, (g) => g.cpu);
+  const average = cpuShares(node, guests, avgCpuPct ?? 0, (g) => (guestAverages.get(guestPath(g)) ?? 0) / 100);
+  const activeKwh = (activeWallWatts(avgCpuPct ?? 0, cfg) * runningHours(cfg) * DAYS_PER_MONTH) / 1000;
+  const activeEur = activeKwh * computeEffectiveRateEur(cfg).allInPerKwh;
+  return guests
+    .map((guest, i) => ({
+      guest,
+      share: now[i] * 100,
+      watts: activeWallWatts(liveCpu, cfg) * now[i],
+      monthEur: avgCpuPct !== null && guestAverages.has(guestPath(guest)) ? activeEur * average[i] : null,
+    }))
+    .sort((a, b) => (b.monthEur ?? 0) - (a.monthEur ?? 0) || b.watts - a.watts);
 }

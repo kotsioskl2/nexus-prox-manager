@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, setUnauthorizedHandler } from './lib/api';
+import { NotNexusError, api, setUnauthorizedHandler } from './lib/api';
 import {
   applyTheme,
   loadAccent,
@@ -52,16 +52,36 @@ const VALID_VIEWS: ViewId[] = [
 
 /** NEXUS checks metrics and alerts once a minute. */
 const AUTOMATION_REFRESH_MS = 55_000;
-/** NEXUS makes up to 4 Proxmox calls in a row, 8 s each by default, so a longer silence means NEXUS itself is gone. */
-const OVERVIEW_TIMEOUT_MS = 35_000;
 /** Numbers older than this don't count as live until a refresh confirms them. */
 const STALE_AFTER_MS = 60_000;
 
-function describeFailure(err: any): { nexusDown: boolean; reason: string } {
+interface Failure {
+  title: string;
+  hint: string;
+  /** NEXUS itself gave no answer, so nothing on screen is live. Otherwise only the Proxmox numbers are old. */
+  nexusDown: boolean;
+  reason: string;
+}
+
+function describeFailure(err: any): Failure {
   const reason = String(err?.message || 'No reason given.');
-  // No answer at all, or an HTML error page from a proxy in front: NEXUS is down, not just Proxmox.
-  const nexusDown = err instanceof TypeError || err instanceof DOMException || reason.trimStart().startsWith('<');
-  return { nexusDown, reason };
+  if (err instanceof TypeError || err instanceof NotNexusError || err?.name === 'AbortError') {
+    const otherPage = err instanceof NotNexusError && err.status < 500;
+    return {
+      title: "Can't reach NEXUS",
+      hint: otherPage
+        ? 'Another page answered instead, such as a sign-in page. Reloading this page may help.'
+        : 'Your server or its NEXUS container may be off, or this device is offline.',
+      nexusDown: true,
+      reason,
+    };
+  }
+  return {
+    title: reason.startsWith('Proxmox API error') ? 'Proxmox answered with an error' : "Can't reach Proxmox",
+    hint: `Reason: ${reason}`,
+    nexusDown: false,
+    reason,
+  };
 }
 
 function initialView(): ViewId {
@@ -115,12 +135,13 @@ export default function App() {
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [automation, setAutomation] = useState<AutomationResponse | null>(null);
+  const [automationFailed, setAutomationFailed] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<{ updateAvailable?: boolean; latestVersion?: string } | null>(null);
   const [dockerContainers, setDockerContainers] = useState<DockerContainer[]>([]);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [dockerCount, setDockerCount] = useState<number | null>(null);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
-  const [connectionError, setConnectionError] = useState<ReturnType<typeof describeFailure> | null>(null);
+  const [connectionError, setConnectionError] = useState<Failure | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshIntervalMs, setRefreshIntervalMs] = useState<number>(() => {
     try {
@@ -147,14 +168,16 @@ export default function App() {
   const [confirmOptions, setConfirmOptions] = useState<ConfirmOptions | null>(null);
   const confirmResolver = useRef<((val: string | boolean | null) => void) | null>(null);
   const bootingRef = useRef(false);
-  const refreshInFlightRef = useRef(false);
+  const refreshRequestRef = useRef<AbortController | null>(null);
   const dockerConfiguredRef = useRef(false);
+  const pveTimeoutRef = useRef(8000);
   const lastUpdatedRef = useRef(0);
   const automationLoadedAtRef = useRef(0);
 
   useEffect(() => {
     dockerConfiguredRef.current = Boolean(status?.dockerConfigured);
-  }, [status?.dockerConfigured]);
+    if (status?.pveTimeoutMs) pveTimeoutRef.current = status.pveTimeoutMs;
+  }, [status]);
 
   useEffect(() => {
     applyTheme({ surface, accent, density });
@@ -190,6 +213,7 @@ export default function App() {
     setStatus(null);
     setOverview(null);
     setAutomation(null);
+    setAutomationFailed(false);
     setBookmarks([]);
     setDockerContainers([]);
     setDockerCount(null);
@@ -215,8 +239,9 @@ export default function App() {
       // Only policies and alerts are used here, so ask for as few metrics as possible.
       const res = await api<AutomationResponse>('/api/automation?hours=1');
       setAutomation(res);
+      setAutomationFailed(false);
     } catch {
-      // optional on first load
+      setAutomationFailed(true); // no answer must not look like "no alerts"
     }
   }, []);
 
@@ -250,12 +275,17 @@ export default function App() {
     }
   }, []);
 
-  const refreshData = useCallback(async (quiet = false) => {
-    if (refreshInFlightRef.current) return;
-    refreshInFlightRef.current = true;
+  const refreshData = useCallback(async (quiet = false, restart = false) => {
+    if (refreshRequestRef.current && !restart) return;
+    refreshRequestRef.current?.abort();
+    const request = new AbortController();
+    refreshRequestRef.current = request;
+    // NEXUS makes up to 4 Proxmox calls in a row, so a longer silence means NEXUS itself is gone.
+    const timer = window.setTimeout(() => request.abort(), 4 * pveTimeoutRef.current + 3000);
     setRefreshing(true);
     try {
-      const data = await api<OverviewResponse>('/api/overview', { signal: AbortSignal.timeout(OVERVIEW_TIMEOUT_MS) });
+      const data = await api<OverviewResponse>('/api/overview', { signal: request.signal });
+      if (refreshRequestRef.current !== request) return;
       setOverview(data);
       lastUpdatedRef.current = Date.now();
       setLastUpdated(lastUpdatedRef.current);
@@ -264,12 +294,16 @@ export default function App() {
         loadDockerSummary();
       }
     } catch (err: any) {
+      if (refreshRequestRef.current !== request) return;
       const failure = describeFailure(err);
       setConnectionError(failure);
       if (!quiet) toast(failure.nexusDown ? 'NEXUS is not answering.' : failure.reason, 'error');
     } finally {
-      refreshInFlightRef.current = false;
-      setRefreshing(false);
+      window.clearTimeout(timer);
+      if (refreshRequestRef.current === request) {
+        refreshRequestRef.current = null;
+        setRefreshing(false);
+      }
     }
   }, [toast, loadDockerSummary]);
 
@@ -282,6 +316,7 @@ export default function App() {
       const st = await api<StatusResponse>('/api/status');
       setStatus(st);
       dockerConfiguredRef.current = Boolean(st.dockerConfigured);
+      if (st.pveTimeoutMs) pveTimeoutRef.current = st.pveTimeoutMs;
       setAuthNeeded(false);
       await refreshData(true);
       loadAutomation();
@@ -305,16 +340,17 @@ export default function App() {
 
   useEffect(() => {
     if (authNeeded || !booted || refreshIntervalMs <= 0) return;
-    const refresh = () => {
+    const refresh = (restart = false) => {
       if (document.visibilityState !== 'visible') return;
       if (!status) return void boot(); // the first load failed: start over
-      refreshData(true);
+      refreshData(true, restart);
       if (Date.now() - automationLoadedAtRef.current >= AUTOMATION_REFRESH_MS) loadAutomation();
     };
     const onVisibilityChange = () => {
-      if (Date.now() - lastUpdatedRef.current >= refreshIntervalMs) refresh();
+      // A request from before the phone went to sleep may never be answered, so don't wait for it.
+      if (Date.now() - lastUpdatedRef.current >= refreshIntervalMs) refresh(true);
     };
-    const timer = window.setInterval(refresh, refreshIntervalMs);
+    const timer = window.setInterval(() => refresh(), refreshIntervalMs);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.clearInterval(timer);
@@ -433,18 +469,19 @@ export default function App() {
     ? 'paused'
     : 'online';
   const connectionProblem = connectionError && {
-    title: connectionError.nexusDown ? "Can't reach NEXUS" : `Can't reach Proxmox${overview ? '' : ' yet'}`,
-    detail: [
-      overview ? `These numbers are from ${formatDateTime(lastUpdated)}, not live.` : 'Nothing has loaded yet.',
-      connectionError.nexusDown
-        ? 'Your server or its NEXUS container may be off, or this device is offline.'
-        : `Reason: ${connectionError.reason}`,
-    ].join(' '),
+    title: connectionError.title,
+    detail: `${
+      !overview
+        ? 'Nothing has loaded yet.'
+        : `${connectionError.nexusDown ? 'These' : 'The Proxmox'} numbers are from ${formatDateTime(lastUpdated)}, not live.`
+    } ${connectionError.hint}`,
   };
   const nodeMemUsed = Number(primaryNode?.details?.memory?.used ?? primaryNode?.mem ?? 0);
   const nodeMemTotal = Number(primaryNode?.details?.memory?.total ?? primaryNode?.maxmem ?? 0);
   const nodeMemPct = nodeMemTotal > 0 ? Math.min(100, (nodeMemUsed / nodeMemTotal) * 100) : 0;
   const guestCount = overview ? (overview.resources || []).filter(isGuest).length : null;
+  const alertsNote =
+    connectionError || automationFailed ? "Can't check for alerts right now." : automation ? '' : 'Loading alerts…';
   const shellAlerts = (automation?.alerts || [])
     .filter((a: any) => !a.resolvedAt && !a.acknowledgedAt)
     .map((a: any) => ({
@@ -483,6 +520,7 @@ export default function App() {
         cpuPct={hasCpuReading(primaryNode) ? nodeCpuPercent(primaryNode) : null}
         memPct={nodeMemPct}
         alerts={shellAlerts}
+        alertsNote={alertsNote}
         updateAvailable={Boolean(updateInfo?.updateAvailable)}
         latestVersion={updateInfo?.latestVersion || ''}
         onAcknowledgeAlert={acknowledgeAlert}
@@ -521,7 +559,7 @@ export default function App() {
           <DockerView onContainersCount={setDockerCount} toast={toast} confirm={confirm} />
         )}
         {view === 'storage' && <StorageView overview={overview} />}
-        {view === 'power' && <PowerView overview={overview} toast={toast} />}
+        {view === 'power' && <PowerView overview={overview} connection={connection} lastUpdated={lastUpdated} toast={toast} />}
         {view === 'activity' && <ActivityView overview={overview} toast={toast} />}
         {view === 'operations' && (
           <OperationsView

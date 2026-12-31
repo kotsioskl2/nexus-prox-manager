@@ -34,8 +34,9 @@ const OVERVIEW = {
 const PROXMOX_DOWN = () => json({ error: 'connect ECONNREFUSED 192.168.1.10:8006', connected: false }, 502);
 
 /** A fake NEXUS. Change `routes` while a test runs to change its answers. */
-function fakeNexus(overrides: Record<string, () => Response | Promise<Response>> = {}) {
-  const routes: Record<string, () => Response | Promise<Response>> = {
+type Route = (init?: RequestInit) => Response | Promise<Response>;
+function fakeNexus(overrides: Record<string, Route> = {}) {
+  const routes: Record<string, Route> = {
     '/api/health': () => json({ ok: true, mode: 'live', app: 'NEXUS', version: '2.17.0' }),
     '/api/status': () => json(STATUS),
     '/api/overview': () => json(OVERVIEW),
@@ -46,9 +47,11 @@ function fakeNexus(overrides: Record<string, () => Response | Promise<Response>>
   const path = (input: unknown) => String(input).split('?')[0];
   const fetchMock = vi
     .spyOn(globalThis, 'fetch')
-    .mockImplementation(async (input) => (routes[path(input)] ?? (() => json({ samples: [] })))());
+    .mockImplementation(async (input, init) => (routes[path(input)] ?? (() => json({ samples: [] })))(init));
   return { routes, calls: (route: string) => fetchMock.mock.calls.filter(([input]) => path(input) === route).length };
 }
+/** A server that takes the request and then says nothing. */
+const SILENT: Route = (init) => new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 describe('App boot lifecycle', () => {
@@ -78,9 +81,9 @@ describe('App live connection', () => {
     await wait(15_000);
     const banner = screen.getByRole('alert');
     expect(banner).toHaveTextContent("Can't reach Proxmox");
-    expect(banner).toHaveTextContent(/These numbers are from .*\d.*, not live\. Reason: connect ECONNREFUSED/);
-    expect(screen.getAllByText('Not responding')).toHaveLength(2); // sidebar and top bar
-    expect(screen.getByText('Proxmox VE 9.1 · Not responding')).toBeInTheDocument();
+    expect(banner).toHaveTextContent(/The Proxmox numbers are from .*\d.*, not live\. Reason: connect ECONNREFUSED/);
+    expect(screen.getAllByText('No live data')).toHaveLength(2); // sidebar and top bar
+    expect(screen.getByText('Proxmox VE 9.1 · No live data')).toBeInTheDocument();
     expect(screen.queryByText(/Live|Online/)).toBeNull();
     expect(screen.getAllByText('44%').length).toBeGreaterThan(0);
 
@@ -93,7 +96,7 @@ describe('App live connection', () => {
   it('says that nothing has loaded yet, and Retry fixes it', async () => {
     const nexus = fakeNexus({ '/api/overview': PROXMOX_DOWN });
     render(<App />);
-    expect(await screen.findByRole('alert')).toHaveTextContent("Can't reach Proxmox yetNothing has loaded yet.");
+    expect(await screen.findByRole('alert')).toHaveTextContent("Can't reach ProxmoxNothing has loaded yet.");
     expect(screen.queryByText(/Online|W now|token ACLs/)).toBeNull();
     expect(screen.getByRole('button', { name: /VMs & Containers/ })).not.toHaveTextContent(/\d/); // not "0 guests"
 
@@ -106,6 +109,8 @@ describe('App live connection', () => {
   it.each([
     ['no answer', () => Promise.reject(new TypeError('Failed to fetch'))],
     ['an error page from a reverse proxy', () => new Response('<html><title>502 Bad Gateway</title></html>', { status: 502 })],
+    ['an empty error from a reverse proxy', () => new Response('', { status: 502 })],
+    ['a sign-in page in front of NEXUS', () => new Response('<html><title>Sign in</title></html>')],
   ])('blames NEXUS, not Proxmox, on %s', async (_name, answer) => {
     const nexus = fakeNexus();
     render(<App />);
@@ -114,6 +119,53 @@ describe('App live connection', () => {
     await wait(15_000);
     expect(screen.getByRole('alert')).toHaveTextContent("Can't reach NEXUS");
     expect(screen.getByRole('alert')).not.toHaveTextContent(/Proxmox|html/);
+  });
+
+  it('says when Proxmox did answer, but with an error', async () => {
+    const nexus = fakeNexus();
+    render(<App />);
+    await screen.findByText('Live · pve.lan');
+    nexus.routes['/api/overview'] = () => json({ error: 'Proxmox API error: invalid token value!' }, 502);
+    await wait(15_000);
+    expect(screen.getByRole('alert')).toHaveTextContent('Proxmox answered with an error');
+  });
+
+  it('gives a slow Proxmox the time that was set for it', async () => {
+    fakeNexus({ '/api/status': () => json({ ...STATUS, pveTimeoutMs: 20_000 }), '/api/overview': SILENT });
+    render(<App />);
+    await wait(80_000);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await wait(5_000);
+    expect(await screen.findByRole('alert')).toHaveTextContent("Can't reach NEXUS");
+  });
+
+  it('starts a new request when the phone wakes up, instead of waiting for a dead one', async () => {
+    const nexus = fakeNexus();
+    render(<App />);
+    await screen.findByText('Live · pve.lan');
+    nexus.routes['/api/overview'] = SILENT;
+    await wait(16_000); // the request that dies
+    nexus.routes['/api/overview'] = () => json({ ...OVERVIEW, nodes: [{ ...OVERVIEW.nodes[0], details: { cpu: 0.77 } }] });
+    fireEvent(document, new Event('visibilitychange'));
+    await wait(100);
+    expect(screen.getAllByText('77%').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('never calls it calm when alerts could not be checked', async () => {
+    const nexus = fakeNexus({ '/api/automation': () => json({ error: 'nope' }, 500) });
+    render(<App />);
+    await screen.findByText('Live · pve.lan');
+    fireEvent.click(screen.getByRole('button', { name: 'Alerts and updates' }));
+    expect(await screen.findByText("Can't check for alerts right now.")).toBeInTheDocument();
+    expect(screen.queryByText(/calm/)).toBeNull();
+
+    nexus.routes['/api/automation'] = () => json({ policies: [], maintenanceWindows: [], alerts: [] });
+    await wait(60_000);
+    expect(screen.getByText(/Everything looks calm/)).toBeInTheDocument();
+    nexus.routes['/api/overview'] = PROXMOX_DOWN;
+    await wait(15_000);
+    expect(screen.queryByText(/calm/)).toBeNull();
   });
 
   it('starts over by itself when even the first call failed', async () => {

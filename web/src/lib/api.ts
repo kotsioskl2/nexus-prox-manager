@@ -8,6 +8,15 @@ export function triggerUnauthorized() {
   onUnauthorized?.();
 }
 
+/** Something other than NEXUS answered, such as the error or sign-in page of a proxy in front of it. */
+export class NotNexusError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`NEXUS did not answer (HTTP ${status}).`);
+    this.status = status;
+  }
+}
+
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string> | undefined),
@@ -21,13 +30,11 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
     headers,
   });
   const text = await res.text();
-  let data: any = {};
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = { error: text.slice(0, 200) };
-    }
+  let data: any;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new NotNexusError(res.status);
   }
   if (res.status === 401 && !path.startsWith('/api/auth/login')) {
     onUnauthorized?.();

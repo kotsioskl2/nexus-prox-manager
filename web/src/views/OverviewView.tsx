@@ -21,7 +21,9 @@ import {
   cn,
   formatBytes,
   formatClock,
+  formatCpuModel,
   formatDuration,
+  formatPercent,
   formatTimeAgo,
   isGuest,
   isRunning,
@@ -37,6 +39,7 @@ import { CpuMemoryChart } from '../components/Charts';
 import { Badge, Button, Card, CardHeader, EmptyState, Meter } from '../components/ui';
 import type {
   AutomationResponse,
+  NodeDetails,
   OpsTab,
   OverviewResponse,
   ProxmoxResource,
@@ -66,11 +69,21 @@ function describeDisks({ disksTotal, disksPassed, disksFailed, maxTempC }: { dis
   return maxTempC === null ? healthy : `${healthy} · ${maxTempC}°C`;
 }
 
-const storagePct = (s: ProxmoxResource) => pct(s.disk ?? s.used, s.maxdisk ?? s.total);
+/** "4 cores · 8 threads", "6 cores", or "2 processors · 32 threads". */
+function describeCores(cpuinfo: NodeDetails['cpuinfo'], maxcpu?: number): string {
+  const [sockets, cores, threads] = [cpuinfo?.sockets, cpuinfo?.cores, cpuinfo?.cpus ?? maxcpu].map((n) => Number(n) || 0);
+  if (!threads) return '';
+  if (sockets > 1) return `${sockets} processors · ${threads} threads`;
+  if (!cores) return `${threads} threads`;
+  return cores < threads ? `${cores} cores · ${threads} threads` : `${cores} cores`;
+}
+
+const storageSize = (s: ProxmoxResource) => Number(s.maxdisk ?? s.total) || 0;
+const storagePct = (s: ProxmoxResource) => pct(s.disk ?? s.used, storageSize(s));
 
 /** The pool guests live on: the usual Proxmox names first, even while offline, so a dead disk isn't hidden. */
 function pickMainPool(pools: ProxmoxResource[]): ProxmoxResource | undefined {
-  const available = pools.filter(isStorageAvailable);
+  const available = pools.filter((s) => isStorageAvailable(s) && storageSize(s) > 0);
   return (
     pools.find((s) => s.storage === 'local-lvm') ||
     pools.find((s) => s.storage === 'local-zfs') ||
@@ -111,6 +124,7 @@ export function OverviewView({
   const vmsRunning = vms.filter((v) => isRunning(v.status)).length;
   const ctsRunning = cts.filter((c) => isRunning(c.status)).length;
   const conn = CONNECTION_STYLE[connection];
+  const offlineNodes = nodes.filter((n) => n !== primaryNode && n.status === 'offline').map((n) => n.node);
 
   const cpuKnown = hasCpuReading(primaryNode);
   const cpuPct = nodeCpuPercent(primaryNode);
@@ -130,8 +144,7 @@ export function OverviewView({
 
   const [rrdNode, setRrdNode] = useState('');
   const [timeframe, setTimeframe] = useState('hour');
-  const [history, setHistory] = useState<Pick<RrdResponse, 'samples' | 'summary'>>({ samples: [] });
-  const [rrdErr, setRrdErr] = useState('');
+  const [history, setHistory] = useState<Pick<RrdResponse, 'samples' | 'summary'> & { of: string; error: string }>({ of: '', samples: [], error: '' });
   const [guideOpen, setGuideOpen] = useState(false);
   const [healthSummary, setHealthSummary] = useState<{
     disksTotal: number;
@@ -144,21 +157,23 @@ export function OverviewView({
 
   const activeNode = rrdNode && nodes.some((n) => n.node === rrdNode) ? rrdNode : primaryNode?.node || '';
 
+  /** Which node and period the history belongs to: another one's numbers must never show here. */
+  const historyOf = `${activeNode} ${timeframe}`;
+
   useEffect(() => {
     if (!activeNode) return;
     let cancelled = false;
-    setRrdErr('');
     api<RrdResponse>(`/api/nodes/${encodeURIComponent(activeNode)}/rrd?timeframe=${timeframe}`)
       .then((res) => {
-        if (!cancelled) setHistory({ samples: Array.isArray(res.samples) ? res.samples : [], summary: res.summary });
+        if (!cancelled) setHistory({ of: historyOf, samples: Array.isArray(res.samples) ? res.samples : [], summary: res.summary, error: '' });
       })
       .catch((err) => {
-        if (!cancelled) setRrdErr(err.message);
+        if (!cancelled) setHistory((prev) => ({ ...(prev.of === historyOf ? prev : { of: historyOf, samples: [] }), error: err.message }));
       });
     return () => {
       cancelled = true;
     };
-  }, [activeNode, timeframe, lastUpdated]);
+  }, [activeNode, timeframe, historyOf, lastUpdated]);
 
   const nodeName = primaryNode?.node || '';
   const healthCheckRef = useRef({ node: '', at: 0 });
@@ -208,7 +223,8 @@ export function OverviewView({
     if (needsSetup) setGuideOpen(true);
   }, [needsSetup]);
 
-  const { samples, summary } = history;
+  const historyLoaded = history.of === historyOf;
+  const { samples, summary, error: rrdErr } = historyLoaded ? history : { samples: [], summary: undefined, error: '' };
   const values = (key: 'cpuPercent' | 'memoryPercent') =>
     samples.filter((p) => p[key] != null && Number.isFinite(Number(p[key]))).map((p) => Number(p[key]));
   const mean = (list: number[]) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : null);
@@ -250,6 +266,11 @@ export function OverviewView({
               ? `${vmsRunning} of ${vms.length} VMs · ${ctsRunning} of ${cts.length} containers running`
               : 'Waiting for the first numbers from Proxmox.'}
           </p>
+          {offlineNodes.length > 0 && connection !== 'lost' && (
+            <p className="text-xs text-[var(--badge-amber)] mt-1.5">
+              {offlineNodes.join(', ')} {offlineNodes.length === 1 ? 'is' : 'are'} offline.
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono text-[11px] text-[var(--text-soft)] mr-1">
@@ -289,13 +310,14 @@ export function OverviewView({
           </div>
           <div className="flex items-baseline gap-2 mb-3">
             <span className="text-3xl font-semibold tracking-tight tabular-nums text-[var(--text)]">
-              {cpuKnown ? `${Math.round(cpuPct)}%` : '—'}
+              {cpuKnown ? formatPercent(cpuPct) : '—'}
             </span>
             <span className="text-xs text-[var(--text-muted)]">CPU</span>
           </div>
           <Meter value={cpuPct} tone="cyan" />
-          <div className="text-xs text-[var(--text-soft)] mt-2.5 truncate">
-            {details.cpus || primaryNode?.maxcpu || '—'} logical threads
+          <div className="text-xs text-[var(--text-soft)] mt-2.5">
+            {describeCores(details.cpuinfo, primaryNode?.maxcpu)}
+            <div className="mt-0.5">{formatCpuModel(details.cpuinfo?.model)}</div>
           </div>
         </Card>
 
@@ -329,7 +351,7 @@ export function OverviewView({
           </div>
           <Meter value={diskPct} tone="amber" />
           <div className="text-xs text-[var(--text-soft)] mt-2.5 truncate tabular-nums">
-            {mainPoolOffline ? "Proxmox can't reach it" : diskTotal ? `${formatBytes(diskUsed)} / ${formatBytes(diskTotal)}` : 'No storage data'}
+            {mainPoolOffline ? "Proxmox can't reach it" : diskTotal ? `${formatBytes(diskUsed)} / ${formatBytes(diskTotal)}` : mainPool ? 'Size not reported' : 'No storage data'}
           </div>
           {nearlyFull && (
             <div className="text-xs text-[var(--badge-amber)] mt-1 truncate">
@@ -367,10 +389,13 @@ export function OverviewView({
             <Zap className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <div className="text-[11px] text-[var(--text-soft)]">{power.measured ? 'Power (smart plug)' : 'Est. power'}</div>
+            <div className="text-[11px] text-[var(--text-soft)]">
+              {power.measured ? 'Power (smart plug)' : 'Est. power'}
+              {power.oldRates && ` · ${power.oldRates} rates`}
+            </div>
             <div className="text-sm font-semibold text-[var(--text)] tabular-nums">
               {cpuKnown || power.measured
-                ? `${power.watts.toFixed(1)} W${power.measured || connection !== 'online' ? '' : ' now'} · €${power.monthlyEur.toFixed(2)}/mo`
+                ? `${power.watts.toFixed(1)} W${power.measured || connection !== 'online' ? '' : ' now'}${power.monthlyEur === null ? '' : ` · €${power.monthlyEur.toFixed(2)}/mo`}`
                 : '—'}
             </div>
           </div>
@@ -396,7 +421,7 @@ export function OverviewView({
           <div
             className={cn(
               'w-9 h-9 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] flex items-center justify-center shrink-0',
-              healthSummary?.disksFailed ? 'text-rose-400' : 'text-emerald-400'
+              healthSummary?.disksFailed ? 'text-rose-400' : healthSummary?.disksPassed ? 'text-emerald-400' : 'text-[var(--text-muted)]'
             )}
           >
             <HardDrive className="w-4 h-4" />
@@ -415,7 +440,12 @@ export function OverviewView({
           title={healthSummary?.updatesError || undefined}
           className="nexus-card p-3.5 text-left flex items-center gap-3 hover:border-[var(--accent-border)] transition-colors cursor-pointer"
         >
-          <div className="w-9 h-9 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] flex items-center justify-center text-amber-400 shrink-0">
+          <div
+            className={cn(
+              'w-9 h-9 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] flex items-center justify-center shrink-0',
+              healthSummary?.updatesCount ? 'text-amber-400' : healthSummary?.updatesCount === 0 ? 'text-emerald-400' : 'text-[var(--text-muted)]'
+            )}
+          >
             <PackageCheck className="w-4 h-4" />
           </div>
           <div className="min-w-0">
@@ -482,7 +512,11 @@ export function OverviewView({
                 Refresh failed ({rrdErr}) — showing last valid samples.
               </div>
             )}
-            <CpuMemoryChart samples={samples} timeframe={timeframe} />
+            {historyLoaded ? (
+              <CpuMemoryChart samples={samples} timeframe={timeframe} />
+            ) : (
+              <div className="h-60 flex items-center justify-center text-sm text-[var(--text-muted)]">{activeNode ? 'Loading history…' : 'Nothing loaded yet.'}</div>
+            )}
           </>
         )}
         <div className="flex flex-wrap items-center justify-between gap-3 mt-4 pt-3 border-t border-[var(--border)] text-xs text-[var(--text-muted)]">
@@ -514,8 +548,9 @@ export function OverviewView({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {guests.slice(0, 6).map((g) => {
                 const running = isRunning(g.status);
-                const gCpu = Math.min(100, Math.round(Number(g.cpu || 0) * 100));
+                const gCpu = Math.min(100, Number(g.cpu || 0) * 100);
                 const gRam = pct(g.mem, g.maxmem);
+                const gCores = g.maxcpu ? `${g.maxcpu} core${g.maxcpu === 1 ? '' : 's'}` : '';
                 return (
                   <div
                     key={g.id || `${g.type}:${g.node}:${g.vmid}`}
@@ -536,9 +571,18 @@ export function OverviewView({
                         <Badge tone={running ? 'green' : 'slate'}>{running ? 'Running' : g.status || 'Stopped'}</Badge>
                       </div>
                       <div className="text-[11px] font-mono text-[var(--text-soft)] mb-2.5">
-                        {g.type.toUpperCase()} {g.vmid} · {g.node} · CPU {gCpu}% · RAM {Math.round(gRam)}%
+                        {g.type.toUpperCase()} {g.vmid} · {g.node}
                       </div>
-                      <Meter value={gRam} tone={running ? 'cyan' : 'slate'} />
+                      <div className="grid grid-cols-2 gap-3 text-[11px] text-[var(--text-soft)] tabular-nums">
+                        <div>
+                          <div className="mb-1">CPU {running ? `${formatPercent(gCpu)}${gCores && ` of ${gCores}`}` : gCores}</div>
+                          <Meter value={running ? gCpu : 0} tone="cyan" />
+                        </div>
+                        <div>
+                          <div className="mb-1">RAM {running ? `${Math.round(gRam)}% of ` : ''}{formatBytes(g.maxmem)}</div>
+                          <Meter value={running ? gRam : 0} tone="green" />
+                        </div>
+                      </div>
                     </button>
                     {running && (
                       <div className="flex justify-end mt-2.5">
@@ -574,7 +618,7 @@ export function OverviewView({
               eyebrow="Capacity"
               title="Storage pools"
               action={
-                <Button variant="ghost" size="sm" onClick={() => onNavigate('storage')}>
+                <Button variant="ghost" size="sm" aria-label="Open Storage" onClick={() => onNavigate('storage')}>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </Button>
               }
@@ -583,17 +627,18 @@ export function OverviewView({
               <div className="space-y-3">
                 {storages.slice(0, 4).map((s) => {
                   const online = isStorageAvailable(s);
+                  const sized = storageSize(s) > 0;
                   const p = storagePct(s);
                   return (
                     <div key={s.id || `${s.node}:${s.storage}`}>
                       <div className="flex items-center justify-between text-xs mb-1">
                         <span className="font-medium text-[var(--text)] truncate">{s.storage}</span>
-                        <span className="font-mono text-[var(--text-muted)] tabular-nums">{online ? `${Math.round(p)}%` : 'Offline'}</span>
+                        <span className="font-mono text-[var(--text-muted)] tabular-nums">{!online ? 'Offline' : sized ? `${Math.round(p)}%` : '—'}</span>
                       </div>
                       <Meter value={online ? p : 0} tone="amber" />
                       {online && (
                         <div className="text-[11px] text-[var(--text-soft)] mt-1 tabular-nums">
-                          {formatBytes(s.disk ?? s.used)} of {formatBytes(s.maxdisk ?? s.total)}
+                          {sized ? `${formatBytes(s.disk ?? s.used)} of ${formatBytes(storageSize(s))}` : 'Size not reported'}
                         </div>
                       )}
                     </div>
@@ -610,7 +655,7 @@ export function OverviewView({
               eyebrow="Recent"
               title="Latest activity"
               action={
-                <Button variant="ghost" size="sm" onClick={() => onNavigate('activity')}>
+                <Button variant="ghost" size="sm" aria-label="Open Activity" onClick={() => onNavigate('activity')}>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </Button>
               }
@@ -662,7 +707,7 @@ export function OverviewView({
         {guideOpen && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4 pt-4 border-t border-[var(--border)]">
             {[
-              { ok: pveLive, label: 'Proxmox connected', hint: connection === 'lost' ? 'Not responding' : pveOk ? (status?.demo ? 'Demo active' : status?.host) : 'Check Settings', click: () => onNavigate('settings') },
+              { ok: pveLive, label: 'Proxmox connected', hint: connection === 'lost' ? conn.label : pveOk ? (status?.demo ? 'Demo active' : status?.host) : 'Check Settings', click: () => onNavigate('settings') },
               { ok: guestsOk, label: 'Guests discovered', hint: guestsOk ? `${guests.length} VM/LXC visible` : overview ? 'Check token ACLs' : 'Nothing loaded yet', click: () => onNavigate('compute') },
               { ok: dockerOk, label: 'Docker monitoring', hint: dockerOk ? 'Socket connected' : 'Optional — disabled', click: () => onNavigate('docker') },
               { ok: backupOk, label: 'Auto backup schedule', hint: backupOk ? `${automation?.policies.length} active` : 'Pick nightly preset', click: () => onOpenOps('automation') },

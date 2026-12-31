@@ -3,12 +3,14 @@ import {
   DEFAULT_POWER_CONFIG as DEFAULTS,
   UPS_PRESETS,
   activeWallWatts,
+  applyTariff,
   computeEffectiveRateEur,
   estimateCost,
   estimateWallWatts,
   formatTariffMonth,
   isTariffOutdated,
   loadPowerConfig,
+  runningGuests,
   splitGuestPower,
   upsRuntimeMinutes,
 } from '../lib/power';
@@ -42,6 +44,21 @@ describe('EAC tariff', () => {
   });
 });
 
+describe('synced rates', () => {
+  const tariff = { ...DEFAULTS, effectiveMonth: '2027-01', fuelAdjEur: 0.08 };
+
+  it('never go back to an older month, but do replace typed ones', () => {
+    const january = applyTariff(DEFAULTS, tariff);
+    expect(january).toMatchObject({ tariffMonth: '2027-01', fuelAdjEur: 0.08 });
+    expect(applyTariff(january, { ...tariff, effectiveMonth: '2026-12', fuelAdjEur: 0.0963 })).toBe(january);
+    expect(applyTariff({ ...january, tariffMonth: '' }, { ...tariff, effectiveMonth: '2026-12' }).tariffMonth).toBe('2026-12');
+  });
+
+  it('leave a typed CO₂ figure alone', () => {
+    expect(applyTariff({ ...DEFAULTS, carbonGPerKwh: 30 }, tariff).carbonGPerKwh).toBe(30);
+  });
+});
+
 describe('watts and cost', () => {
   it('scales from idle to full load at the wall, or uses the smart plug', () => {
     const cfg = { ...DEFAULTS, idleWatts: 12, loadWatts: 44, extraWatts: 6, psuEfficiency: 85 };
@@ -63,8 +80,10 @@ describe('guest split', () => {
   });
   const node = { node: 'pve', status: 'online', cpu: 0.5, maxcpu: 6 };
 
+  const noAverages = new Map<string, number>();
+
   it('weighs guests by the cores they really use and leaves the rest to the host', () => {
-    const rows = splitGuestPower(node, [guest(101, 0.6, 1), guest(201, 0.3, 6)], 50, DEFAULTS);
+    const rows = splitGuestPower(node, [guest(101, 0.6, 1), guest(201, 0.3, 6)], DEFAULTS, 50, noAverages);
     expect(rows.map((r) => r.guest.vmid)).toEqual([201, 101]); // 1.8 cores beats 0.6
     expect(rows[0].share).toBeCloseTo(60, 6); // 1.8 of the 3 busy cores
     expect(rows[1].share).toBeCloseTo(20, 6);
@@ -72,13 +91,25 @@ describe('guest split', () => {
   });
 
   it('ignores other nodes, stopped guests and templates', () => {
-    const rows = splitGuestPower(
-      node,
-      [guest(1, 0.5, 2, { node: 'other' }), guest(2, 0.5, 2, { status: 'stopped' }), guest(3, 0.5, 2, { template: 1 }), guest(4, 0.1, 1)],
-      50,
-      DEFAULTS
-    );
-    expect(rows.map((r) => r.guest.vmid)).toEqual([4]);
+    const guests = [guest(1, 0.5, 2, { node: 'other' }), guest(2, 0.5, 2, { status: 'stopped' }), guest(3, 0.5, 2, { template: 1 }), guest(4, 0.1, 1)];
+    expect(runningGuests(node, guests).map((g) => g.vmid)).toEqual([4]);
+  });
+
+  it("bases each guest's cost on its own average, not on this second", () => {
+    // Guest 1 rests right now, but over the month it used 1.2 of the 3 busy cores.
+    const averages = new Map([['pve/lxc/1', 60], ['pve/lxc/2', 10]]);
+    const rows = splitGuestPower(node, [guest(1, 0, 2), guest(2, 0.5, 6)], DEFAULTS, 50, averages);
+    expect(rows.map((r) => r.guest.vmid)).toEqual([1, 2]);
+    expect(rows[0].watts).toBe(0);
+    const activeEur = estimateCost(activeWallWatts(50, DEFAULTS), DEFAULTS).monthlyEur;
+    expect(rows[0].monthEur).toBeCloseTo(activeEur * (1.2 / 3), 6);
+    expect(rows[1].monthEur).toBeCloseTo(activeEur * (0.6 / 3), 6);
+  });
+
+  it('gives no cost while an average is unknown', () => {
+    const guests = [guest(1, 0.2, 2), guest(2, 0.2, 2)];
+    expect(splitGuestPower(node, guests, DEFAULTS, 50, new Map([['pve/lxc/1', 60]])).map((r) => r.monthEur === null)).toEqual([false, true]);
+    expect(splitGuestPower(node, guests, DEFAULTS, null, new Map([['pve/lxc/1', 60]])).map((r) => r.monthEur)).toEqual([null, null]);
   });
 });
 

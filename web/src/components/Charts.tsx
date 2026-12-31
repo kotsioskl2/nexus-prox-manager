@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { formatBytes, withGaps } from '../lib/format';
+import { formatBytes, formatDateTime, withGaps } from '../lib/format';
 import type { RrdSample } from '../types';
 
 const num = (v: unknown): number | null =>
@@ -21,6 +21,20 @@ function formatTick(time: number, timeframe: string): string {
   }
   return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
+
+/** A true time scale, so every hour is equally wide even where Proxmox has fewer readings. */
+export const timeAxis = (timeframe: string) => ({
+  dataKey: 'time',
+  type: 'number' as const,
+  scale: 'time' as const,
+  domain: ['dataMin', 'dataMax'],
+  tickFormatter: (time: number) => formatTick(time, timeframe),
+  tick: { fill: 'var(--chart-tick)', fontSize: 11 },
+  axisLine: false,
+  tickLine: false,
+  minTickGap: 38,
+});
+export const timeLabel = (time: unknown) => formatDateTime(Number(time));
 
 export function CpuMemoryChart({
   samples,
@@ -39,7 +53,7 @@ export function CpuMemoryChart({
     const cpuVal = num(s.cpuPercent);
     const memVal = num(s.memoryPercent);
     return {
-      label: formatTick(s.time, timeframe),
+      time: s.time,
       cpu: cpuVal !== null ? Number(cpuVal.toFixed(1)) : null,
       memory: memVal !== null ? Number(memVal.toFixed(1)) : null,
     };
@@ -68,13 +82,7 @@ export function CpuMemoryChart({
             </linearGradient>
           </defs>
           <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
-          <XAxis
-            dataKey="label"
-            tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
-            axisLine={false}
-            tickLine={false}
-            minTickGap={38}
-          />
+          <XAxis {...timeAxis(timeframe)} />
           <YAxis
             domain={[0, 100]}
             tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
@@ -90,10 +98,11 @@ export function CpuMemoryChart({
               color: 'var(--text)',
               fontSize: '12px',
             }}
+            labelFormatter={timeLabel}
             formatter={(value: any, name: any) => [`${value ?? '—'}%`, name === 'cpu' ? 'CPU' : 'Memory']}
           />
-          <Area type="monotone" dataKey="cpu" stroke="var(--accent)" strokeWidth={1.9} fill={`url(#${cpuGradId})`} dot={false} />
-          <Area type="monotone" dataKey="memory" stroke="var(--accent-2)" strokeWidth={1.9} fill={`url(#${memGradId})`} dot={false} />
+          <Area type="monotone" dataKey="cpu" stroke="var(--accent)" strokeWidth={1.9} strokeLinecap="round" fill={`url(#${cpuGradId})`} dot={false} />
+          <Area type="monotone" dataKey="memory" stroke="var(--accent-2)" strokeWidth={1.9} strokeLinecap="round" fill={`url(#${memGradId})`} dot={false} />
         </AreaChart>
       </ResponsiveContainer>
     </div>
@@ -113,7 +122,7 @@ export function StorageAreaChart({
   const diskGradId = `nxDiskGrad-${uid}`;
 
   const data = withGaps(samples.filter((s) => num(s.time) !== null)).map((s: Partial<RrdSample> & { time: number }) => ({
-    label: formatTick(s.time, timeframe),
+    time: s.time,
     used: num(s.used),
   }));
 
@@ -136,13 +145,7 @@ export function StorageAreaChart({
             </linearGradient>
           </defs>
           <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
-          <XAxis
-            dataKey="label"
-            tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
-            axisLine={false}
-            tickLine={false}
-            minTickGap={38}
-          />
+          <XAxis {...timeAxis(timeframe)} />
           <YAxis
             tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
             axisLine={false}
@@ -157,9 +160,10 @@ export function StorageAreaChart({
               color: 'var(--text)',
               fontSize: '12px',
             }}
+            labelFormatter={timeLabel}
             formatter={(value: any) => [formatBytes(value), 'Used']}
           />
-          <Area type="monotone" dataKey="used" stroke="var(--accent)" strokeWidth={1.9} fill={`url(#${diskGradId})`} dot={false} />
+          <Area type="monotone" dataKey="used" stroke="var(--accent)" strokeWidth={1.9} strokeLinecap="round" fill={`url(#${diskGradId})`} dot={false} />
         </AreaChart>
       </ResponsiveContainer>
     </div>

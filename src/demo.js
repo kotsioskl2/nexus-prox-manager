@@ -7,7 +7,7 @@ export function demoOverview() {
     fetchedAt: new Date().toISOString(),
     nodes: [{
       node: 'prodesk', status: 'online', cpu: 0.18, maxcpu: 8, uptime: 9 * 86400,
-      details: { cpu: 0.18, cpus: 8, memory: { used: 6.4 * 1024 ** 3, total: 16 * 1024 ** 3 }, rootfs: { used: 36 * 1024 ** 3, total: 220 * 1024 ** 3 }, loadavg: ['0.42', '0.38', '0.29'], uptime: 9 * 86400 },
+      details: { cpu: 0.18, cpuinfo: { model: 'Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz', sockets: 1, cores: 4, cpus: 8 }, memory: { used: 6.4 * 1024 ** 3, total: 16 * 1024 ** 3 }, rootfs: { used: 36 * 1024 ** 3, total: 220 * 1024 ** 3 }, loadavg: ['0.42', '0.38', '0.29'], uptime: 9 * 86400 },
     }],
     resources: [
       { id: 'qemu/100', type: 'qemu', vmid: 100, name: 'Ubuntu-Lab', node: 'prodesk', status: 'running', template: 0, cpu: 0.13, maxcpu: 2, mem: 1.2 * 1024 ** 3, maxmem: 2 * 1024 ** 3, disk: 0, maxdisk: 32 * 1024 ** 3, uptime: 5 * 86400 },
