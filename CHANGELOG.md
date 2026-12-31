@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.16.0 — Power & Cost tab (Cyprus EAC Tariff 01) — 2026-12-31
+- Added the **Power & Cost** view (`web/src/views/PowerView.tsx`), wired into the sidebar, mobile More sheet, and Command Palette (`Ctrl+K`).
+- Pre-configured with editable 2026 **Cyprus EAC (ΑΗΚ) Domestic Tariff 01** defaults (energy `€0.1789`, network `€0.0393`, adjustable monthly fuel adjustment, PSO `€0.0005`, VAT-exempt RES levy `€0.0050`, VAT presets `5%`/`9%`/`19%`, optional bi-monthly fixed charges `€8.94 + VAT`), plus a flat `€/kWh` mode.
+- Includes live CPU-based wall-watt estimation (with hardware presets, PSU efficiency, extra HDD watts, or smart-plug measured override), 24h power curve from NEXUS metrics, bi-monthly EAC bill, Cyprus CO₂ footprint (`505 g/kWh` default), per-guest active CPU share split, what-if watt-savings table, UPS runtime estimator, and copyable summary.
+- Added `web/src/test/PowerView.test.tsx`.
+
 ## 2.15.2 — Calm warm palette & quieter UX polish — 2026-12-31
 - Replaced the cold blue/indigo default palette with a calm warm charcoal (`#121312`), carbon (`#050504`), and warm alabaster paper (`#f6f4ef`) surface system plus 6 muted low-strain accents (`Sage` default, `Sand`, `Stone`, `Moss`, `Clay`, `Mist`).
 - Removed neon blur blobs, glossy button gradients, and hard accent glows; softened meters (`4px`), chart strokes/fills, brand mark, login backdrop, and Overview header for a calmer day-to-day experience.

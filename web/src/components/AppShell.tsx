@@ -14,6 +14,7 @@ import {
   Settings,
   SlidersHorizontal,
   X,
+  Zap,
 } from 'lucide-react';
 import { cn } from '../lib/format';
 import { ACCENTS, SURFACES, type AccentId, type DensityMode, type SurfaceTheme } from '../lib/theme';
@@ -25,6 +26,7 @@ const NAV_ITEMS: { id: ViewId; label: string; short: string; icon: React.Compone
   { id: 'compute', label: 'VMs & Containers', short: 'Compute', icon: Cpu, section: 'main' },
   { id: 'docker', label: 'Docker', short: 'Docker', icon: Box, section: 'main' },
   { id: 'storage', label: 'Storage', short: 'Storage', icon: HardDrive, section: 'main' },
+  { id: 'power', label: 'Power & Cost', short: 'Power', icon: Zap, section: 'main' },
   { id: 'activity', label: 'Activity', short: 'Activity', icon: Activity, section: 'main' },
   { id: 'operations', label: 'Operations', short: 'Ops', icon: SlidersHorizontal, section: 'main' },
   { id: 'services', label: 'App Launcher', short: 'Apps', icon: Grid2x2, section: 'more' },
@@ -36,6 +38,7 @@ const VIEW_TITLES: Record<ViewId, string> = {
   compute: 'VMs & Containers',
   docker: 'Docker',
   storage: 'Storage',
+  power: 'Power & Cost',
   activity: 'Activity',
   operations: 'Operations',
   services: 'App Launcher',
@@ -459,7 +462,7 @@ export function AppShell({
             onClick={() => setMoreOpen((v) => !v)}
             className={cn(
               'flex flex-col items-center justify-center gap-1 rounded-xl mx-0.5 my-1 text-[11px] font-medium transition-colors cursor-pointer',
-              moreOpen || ['storage', 'activity', 'services', 'settings'].includes(view)
+              moreOpen || ['storage', 'power', 'activity', 'services', 'settings'].includes(view)
                 ? 'text-cyan-300 bg-cyan-400/10'
                 : 'text-[var(--text-muted)]'
             )}
@@ -482,7 +485,7 @@ export function AppShell({
           >
             <div className="w-10 h-1 rounded-full bg-slate-500/35 mx-auto mb-4" />
             <div className="grid grid-cols-2 gap-2.5">
-              {(['storage', 'activity', 'services', 'settings'] as ViewId[]).map((id) => {
+              {(['storage', 'power', 'activity', 'services', 'settings'] as ViewId[]).map((id) => {
                 const item = NAV_ITEMS.find((i) => i.id === id)!;
                 const Icon = item.icon;
                 const active = view === id;

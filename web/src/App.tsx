@@ -17,6 +17,7 @@ import { OverviewView } from './views/OverviewView';
 import { ComputeView } from './views/ComputeView';
 import { DockerView } from './views/DockerView';
 import { StorageView } from './views/StorageView';
+import { PowerView } from './views/PowerView';
 import { ActivityView } from './views/ActivityView';
 import { OperationsView } from './views/OperationsView';
 import { AppsView } from './views/AppsView';
@@ -40,6 +41,7 @@ const VALID_VIEWS: ViewId[] = [
   'compute',
   'docker',
   'storage',
+  'power',
   'activity',
   'operations',
   'services',
@@ -93,7 +95,7 @@ class ErrorBoundary extends React.Component<
 export default function App() {
   const [authNeeded, setAuthNeeded] = useState(false);
   const [booted, setBooted] = useState(false);
-  const [version, setVersion] = useState('2.15.2');
+  const [version, setVersion] = useState('2.16.0');
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [automation, setAutomation] = useState<AutomationResponse | null>(null);
@@ -435,6 +437,7 @@ export default function App() {
           <DockerView onContainersCount={setDockerCount} toast={toast} confirm={confirm} />
         )}
         {view === 'storage' && <StorageView overview={overview} />}
+        {view === 'power' && <PowerView overview={overview} automation={automation} toast={toast} />}
         {view === 'activity' && <ActivityView overview={overview} toast={toast} />}
         {view === 'operations' && (
           <OperationsView

@@ -15,6 +15,7 @@ import {
   Clock,
   Terminal,
   X,
+  Zap,
 } from 'lucide-react';
 import { cn, isRunning } from '../lib/format';
 import type { Bookmark, DockerContainer, OpsTab, ProxmoxResource, ViewId } from '../types';
@@ -66,6 +67,7 @@ export function CommandPalette({
       { id: 'v-compute', group: 'Pages', label: 'VMs & Containers', hint: 'Compute', icon: <Cpu className="w-4 h-4" />, run: () => onNavigate('compute') },
       { id: 'v-docker', group: 'Pages', label: 'Docker', hint: 'Containers & stacks', icon: <Box className="w-4 h-4" />, run: () => onNavigate('docker') },
       { id: 'v-storage', group: 'Pages', label: 'Storage', hint: 'Pools & runway', icon: <HardDrive className="w-4 h-4" />, run: () => onNavigate('storage') },
+      { id: 'v-power', group: 'Pages', label: 'Power & Cost', hint: 'Cyprus EAC bill & UPS', icon: <Zap className="w-4 h-4" />, run: () => onNavigate('power') },
       { id: 'v-activity', group: 'Pages', label: 'Activity', hint: 'Proxmox tasks', icon: <Activity className="w-4 h-4" />, run: () => onNavigate('activity') },
       { id: 'v-ops', group: 'Pages', label: 'Operations', hint: 'Backups & automation', icon: <SlidersHorizontal className="w-4 h-4" />, run: () => onNavigate('operations') },
       { id: 'v-apps', group: 'Pages', label: 'App Launcher', hint: 'Game Manager & apps', icon: <Grid2x2 className="w-4 h-4" />, run: () => onNavigate('services') },

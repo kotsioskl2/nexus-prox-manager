@@ -34,7 +34,7 @@ test('demo API exposes overview, node inventory and safe simulated operations', 
     }
     assert.ok(ready, 'server did not start');
     const health = await (await fetch(`${base}/api/health`)).json();
-    assert.equal(health.version, '2.15.2');
+    assert.equal(health.version, '2.16.0');
     const malformed = await fetch(`${base}/%E0%A4%A`);
     assert.equal(malformed.status, 400);
     const page = await (await fetch(`${base}/`)).text();
@@ -42,7 +42,7 @@ test('demo API exposes overview, node inventory and safe simulated operations', 
     assert.match(page, /Create a virtual machine or LXC/);
     assert.match(page, /Compose projects/);
     assert.match(page, /RECENT UPDATE HISTORY/);
-    assert.match(page, /v2\.15\.2/);
+    assert.match(page, /v2\.16\.0/);
     assert.match(page, /Deployment diagnostics/);
     const diagnosticsResponse = await fetch(`${base}/api/diagnostics`);
     assert.equal(diagnosticsResponse.status, 200);

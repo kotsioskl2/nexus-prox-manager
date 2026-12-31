@@ -3,6 +3,7 @@ export type ViewId =
   | 'compute'
   | 'docker'
   | 'storage'
+  | 'power'
   | 'activity'
   | 'operations'
   | 'services'
