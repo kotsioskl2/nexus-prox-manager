@@ -2,7 +2,7 @@ import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ComputeView } from '../views/ComputeView';
-import type { ProxmoxResource } from '../types';
+import type { ProxmoxNode, ProxmoxResource } from '../types';
 
 const GB = 1024 ** 3;
 const vm: ProxmoxResource = {
@@ -17,23 +17,26 @@ const container: ProxmoxResource = {
 };
 const template: ProxmoxResource = { ...stoppedVm, id: 'qemu/900', vmid: 900, name: 'debian-base', template: 1, maxdisk: 10 * GB };
 
-function renderView(resources: ProxmoxResource[], selected: ProxmoxResource | null = null, tab: 'summary' | 'snapshots' = 'summary') {
-  render(
+const noop = () => {}; // like the app's own toast it stays the same: a new one would reload the drawer
+
+function view(resources: ProxmoxResource[], selected: ProxmoxResource | null = null, tab: 'summary' | 'snapshots' = 'summary', nodes: ProxmoxNode[] = []) {
+  return (
     <ComputeView
       status={null}
-      overview={{ connected: true, nodes: [], resources, tasks: [], fetchedAt: '' }}
+      overview={{ connected: true, nodes, resources, tasks: [], fetchedAt: '' }}
       selectedGuest={selected}
       selectedGuestTab={tab}
       onSelectGuest={() => {}}
       onRefresh={() => {}}
-      toast={() => {}}
+      toast={noop}
       confirm={async () => null}
     />
   );
 }
+const renderView = (...args: Parameters<typeof view>) => render(view(...args));
 
 function mockDetails(details: object) {
-  vi.spyOn(globalThis, 'fetch').mockImplementation(
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(
     async () => new Response(JSON.stringify(details), { status: 200, headers: { 'content-type': 'application/json' } })
   );
 }
@@ -66,7 +69,38 @@ describe('ComputeView guest list', () => {
   });
 });
 
+describe('ComputeView create guest', () => {
+  it('starts on a node that is online and stays there while the form is open', async () => {
+    const fetchSpy = mockDetails({ storages: [], bridges: ['vmbr0'] });
+    const nodes = (a: string) => [{ node: 'a', status: a }, { node: 'b', status: 'online' }];
+    const { rerender } = renderView([], null, 'summary', nodes('offline'));
+    fireEvent.click(screen.getByRole('button', { name: 'Create guest' }));
+    await screen.findByRole('option', { name: 'vmbr0' });
+    rerender(view([], null, 'summary', nodes('online')));
+    expect(screen.getByLabelText('Node')).toHaveValue('b');
+    expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual(['/api/nodes/b/provisioning']);
+  });
+});
+
 describe('ComputeView guest details', () => {
+  it('follows the guest while the drawer is open and keeps what is being typed', async () => {
+    mockDetails({ config: { description: 'old note' }, status: { status: 'running', uptime: 60 }, snapshots: [], errors: {} });
+    const justStarted: ProxmoxResource = { ...vm, status: 'stopped', uptime: 0 }; // the list is a few seconds behind the details
+    const { rerender } = renderView([justStarted], justStarted);
+    const drawer = within(screen.getByRole('dialog'));
+    fireEvent.change(await drawer.findByLabelText('Notes / description'), { target: { value: 'half typed' } });
+    expect(drawer.getAllByText('Running')).toHaveLength(2);
+
+    rerender(view([vm], justStarted));
+    expect(drawer.getByText('1h 00m')).toBeInTheDocument();
+
+    rerender(view([{ ...vm, status: 'stopped', uptime: 0 }], justStarted));
+    expect(drawer.getAllByText('stopped')).toHaveLength(2);
+    expect(drawer.queryByText('Running')).not.toBeInTheDocument();
+    expect(drawer.queryByText(/^1/)).not.toBeInTheDocument();
+    expect(drawer.getByLabelText('Notes / description')).toHaveValue('half typed');
+  });
+
   it('counts sockets in the cores and shows memory in GB', async () => {
     mockDetails({ config: { cores: 4, sockets: 2, memory: '8192' }, status: { status: 'running' }, snapshots: [], errors: {} });
     renderView([vm], vm);

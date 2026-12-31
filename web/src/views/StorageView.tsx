@@ -59,7 +59,10 @@ function estimateFull(month: History | null, used: number, total: number): { val
 }
 
 export function StorageView({ overview }: { overview: OverviewResponse | null }) {
-  const pools = (overview?.resources || []).filter((r) => r.type === 'storage');
+  // Sorted, because another order from Proxmox would move the cards and switch the history to another pool.
+  const pools = (overview?.resources || [])
+    .filter((r) => r.type === 'storage')
+    .sort((a, b) => String(a.node).localeCompare(String(b.node)) || String(a.storage).localeCompare(String(b.storage)));
   const [selected, setSelected] = useState('');
   const [timeframe, setTimeframe] = useState('day');
 
@@ -70,7 +73,10 @@ export function StorageView({ overview }: { overview: OverviewResponse | null })
   const online = active && isStorageAvailable(active);
   const activeUsed = Number(active?.disk ?? active?.used ?? 0);
   const activeTotal = Number(active?.maxdisk ?? active?.total ?? 0);
-  const full = online ? estimateFull(month, activeUsed, activeTotal) : { value: '—', note: 'Storage is offline' };
+  const measured = online && activeTotal > 0;
+  const full = measured
+    ? estimateFull(month, activeUsed, activeTotal)
+    : { value: '—', note: online ? 'Size is not reported' : 'Storage is offline' };
 
   return (
     <div className="space-y-6 animate-in">
@@ -116,10 +122,10 @@ export function StorageView({ overview }: { overview: OverviewResponse | null })
                     </div>
                   </div>
                   <Badge tone={!pOnline || usedPct >= 85 ? 'red' : usedPct >= 70 ? 'amber' : 'green'}>
-                    {pOnline ? `${Math.round(usedPct)}%` : 'Offline'}
+                    {!pOnline ? 'Offline' : pTotal ? `${Math.round(usedPct)}%` : 'Available'}
                   </Badge>
                 </div>
-                {pOnline ? (
+                {pOnline && pTotal ? (
                   <>
                     <Meter value={usedPct} tone="amber" />
                     <div className="flex justify-between text-xs text-[var(--text-muted)] mt-2.5 tabular-nums">
@@ -128,7 +134,9 @@ export function StorageView({ overview }: { overview: OverviewResponse | null })
                     </div>
                   </>
                 ) : (
-                  <p className="text-xs text-[var(--text-muted)]">Proxmox can't reach this storage right now.</p>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    {pOnline ? 'Proxmox does not report a size for this storage.' : "Proxmox can't reach this storage right now."}
+                  </p>
                 )}
               </button>
             );
@@ -164,7 +172,9 @@ export function StorageView({ overview }: { overview: OverviewResponse | null })
               </div>
             }
           />
-          {!history ? (
+          {online && !measured ? (
+            <EmptyState title="No usage history for this storage" />
+          ) : !history ? (
             <div className="flex items-center justify-center text-sm text-[var(--text-muted)]" style={{ height: 260 }}>
               Loading history…
             </div>
@@ -175,9 +185,9 @@ export function StorageView({ overview }: { overview: OverviewResponse | null })
           )}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 pt-4 border-t border-[var(--border)] text-xs tabular-nums">
             {[
-              ['Used', online ? formatBytes(activeUsed) : '—'],
-              ['Free', online ? formatBytes(Math.max(0, activeTotal - activeUsed)) : '—'],
-              ['Total', online ? formatBytes(activeTotal) : '—'],
+              ['Used', measured ? formatBytes(activeUsed) : '—'],
+              ['Free', measured ? formatBytes(Math.max(0, activeTotal - activeUsed)) : '—'],
+              ['Total', measured ? formatBytes(activeTotal) : '—'],
               ['Full in (estimate)', full.value, full.note],
             ].map(([label, value, note]) => (
               <div key={label}>

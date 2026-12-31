@@ -137,6 +137,27 @@ test('Docker adapter talks to an allow-listed mock Engine API over a Unix socket
   assert.throws(() => docker.dockerInternals.canonicalTag('image name:latest'));
 });
 
+test('a container that is slow to stop is still stopping, not a failure; a real Docker error is one', async t => {
+  try { fs.unlinkSync(socketPath); } catch {}
+  let hungUp = false;
+  const engine = http.createServer((req, res) => {
+    if (req.url === '/version') return res.end(JSON.stringify({ Version: '29.2', ApiVersion: '1.53', MinAPIVersion: '1.44' }));
+    if (req.url === `/v1.53/containers/${sampleId}/stop?t=10`) return res.on('close', () => { hungUp = true; }); // Docker answers once it has stopped
+    res.writeHead(500); res.end(JSON.stringify({ message: 'no space left on device' }));
+  });
+  await new Promise((resolve, reject) => { engine.once('error', reject); engine.listen(socketPath, resolve); });
+  t.after(async () => {
+    engine.closeAllConnections();
+    await new Promise(resolve => engine.close(resolve));
+    try { fs.unlinkSync(socketPath); } catch {}
+  });
+  const adapter = await import('../src/docker.js?slow-stop');
+
+  assert.deepEqual(await adapter.performDockerAction({ id: sampleId, action: 'stop', waitMs: 50 }), { accepted: true, id: sampleId, action: 'stop', pending: true });
+  assert.equal(hungUp, false, 'the request stays open, because hanging up could cut the stop short');
+  await assert.rejects(adapter.performDockerAction({ id: sampleId, action: 'restart' }), /no space left on device/);
+});
+
 test('container health is read from the wording Docker uses', () => {
   const health = Status => docker.normaliseContainer({ ...container, Status }).health;
   assert.equal(health('Up 2 hours (healthy)'), 'healthy');

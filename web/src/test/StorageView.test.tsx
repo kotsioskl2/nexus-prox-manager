@@ -14,6 +14,8 @@ const pool: ProxmoxResource = {
 const growth = (points: number, stepHours: number, perStep: number) =>
   Array.from({ length: points }, (_, i) => ({ time: i * stepHours * HOUR, used: (50 - (points - 1 - i) * perStep) * GB, total: 100 * GB }));
 
+const view = (resources: ProxmoxResource[]) => <StorageView overview={{ connected: true, nodes: [], resources, tasks: [], fetchedAt: '' }} />;
+
 function renderView(resources: ProxmoxResource[], month: object[], other: object[] = []) {
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
     async (input) =>
@@ -22,8 +24,7 @@ function renderView(resources: ProxmoxResource[], month: object[], other: object
         headers: { 'content-type': 'application/json' },
       })
   );
-  render(<StorageView overview={{ connected: true, nodes: [], resources, tasks: [], fetchedAt: '' }} />);
-  return fetchSpy;
+  return Object.assign(fetchSpy, render(view(resources)));
 }
 
 describe('StorageView', () => {
@@ -34,6 +35,29 @@ describe('StorageView', () => {
     expect(screen.queryByText('0%')).not.toBeInTheDocument();
     expect(screen.queryByText(/0 B/)).not.toBeInTheDocument();
     await screen.findByText(/Not enough storage/);
+  });
+
+  it('says a reachable storage reports no size, instead of offline, 0% used or full', () => {
+    renderView([{ ...pool, storage: 'san', plugintype: 'iscsi', disk: 0, maxdisk: 0 }], []);
+    expect(screen.getByText('Proxmox does not report a size for this storage.')).toBeInTheDocument();
+    expect(screen.getByText('Available').className).toContain('emerald');
+    expect(screen.getByText('No usage history for this storage')).toBeInTheDocument();
+    for (const wrong of [/offline/i, '0%', /0 B/, 'Full now']) expect(screen.queryByText(wrong)).not.toBeInTheDocument();
+  });
+
+  it('keeps showing the same pool when Proxmox returns the list in another order', async () => {
+    const nas: ProxmoxResource = { ...pool, id: 'storage/pve/nas', storage: 'nas' };
+    const usb: ProxmoxResource = { ...pool, id: 'storage/pve2/a-usb', node: 'pve2', storage: 'a-usb' };
+    const { rerender, mock } = renderView([nas, usb, pool], []);
+    const order = () => screen.getAllByText(/^(local-lvm|nas|a-usb)$/).map((el) => el.textContent);
+    expect(order()).toEqual(['local-lvm', 'nas', 'a-usb']);
+    await screen.findByText(/Not enough storage/);
+    const requests = mock.calls.length;
+
+    rerender(view([usb, nas, pool]));
+    expect(order()).toEqual(['local-lvm', 'nas', 'a-usb']);
+    expect(screen.getByText('History · local-lvm (pve)')).toBeInTheDocument();
+    expect(mock.calls).toHaveLength(requests);
   });
 
   it('estimates from the month history whatever range the chart shows', async () => {

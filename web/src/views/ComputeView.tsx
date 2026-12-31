@@ -14,7 +14,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { clampPercent, cn, formatBytes, formatDuration, isRunning, isTemplate, pct } from '../lib/format';
+import { clampPercent, cn, formatBytes, formatDuration, isRunning, isTemplate, pct, pickPrimaryNode } from '../lib/format';
 import { CpuMemoryChart } from '../components/Charts';
 import { GuestTerminal, QemuVncConsole } from '../components/GuestConsole';
 import { TaskMonitor } from '../components/TaskMonitor';
@@ -100,6 +100,8 @@ export function ComputeView({
     try { localStorage.setItem('nexus_compute_layout', next); } catch { /* ignore */ }
   };
   const [createOpen, setCreateOpen] = useState(false);
+  const [createNode, setCreateNode] = useState('');
+  const onlineNode = pickPrimaryNode(overview?.nodes)?.node || '';
   const [activeTask, setActiveTask] = useState<{ node: string; upid: string; title: string } | null>(null);
   const [busyGuestKey, setBusyGuestKey] = useState<string | null>(null);
 
@@ -165,7 +167,7 @@ export function ComputeView({
             Click any guest to inspect its configuration, charts, console and snapshots, or to clone it.
           </p>
         </div>
-        <Button variant="primary" onClick={() => setCreateOpen(true)}>
+        <Button variant="primary" onClick={() => { setCreateNode(onlineNode); setCreateOpen(true); }}>
           <Plus className="w-4 h-4" /> Create guest
         </Button>
       </div>
@@ -454,6 +456,7 @@ export function ComputeView({
       <GuestDetailDrawer
         key={selectedGuest?.id} // a late answer for one guest must never fill in another's drawer
         guest={selectedGuest}
+        live={allGuests.find((g) => g.type === selectedGuest?.type && g.vmid === selectedGuest?.vmid)}
         initialTab={selectedGuestTab}
         snapshotRollbackEnabled={Boolean(status?.snapshotRollbackEnabled)}
         onClose={() => onSelectGuest(null)}
@@ -466,6 +469,7 @@ export function ComputeView({
       <CreateGuestDrawer
         open={createOpen}
         nodes={(overview?.nodes || []).map((n) => n.node)}
+        defaultNode={createNode || onlineNode} // settled on opening: it must not move while the form is being filled in
         onClose={() => setCreateOpen(false)}
         onCreated={(taskInfo) => {
           if (taskInfo) setActiveTask(taskInfo);
@@ -496,6 +500,7 @@ function memoryText(cfg: any, guest: ProxmoxResource): string {
 
 function GuestDetailDrawer({
   guest,
+  live,
   initialTab = 'summary',
   snapshotRollbackEnabled,
   onClose,
@@ -504,6 +509,8 @@ function GuestDetailDrawer({
   confirm,
 }: {
   guest: ProxmoxResource | null;
+  /** The same guest in the list behind the drawer, which keeps refreshing. */
+  live?: ProxmoxResource;
   initialTab?: 'summary' | 'perf' | 'console' | 'snapshots';
   snapshotRollbackEnabled: boolean;
   onClose: () => void;
@@ -557,6 +564,11 @@ function GuestDetailDrawer({
   }, [guest, initialTab, toast]);
 
   useEffect(() => {
+    // The details are read once, so a change the list reports later is newer than their status.
+    setDetail((d: any) => d && { ...d, status: null });
+  }, [live?.status]);
+
+  useEffect(() => {
     if (!guest || tab !== 'perf') return;
     let cancelled = false;
     setHistory(null);
@@ -573,11 +585,12 @@ function GuestDetailDrawer({
   }, [guest, tab, rrdTf]);
 
   if (!guest) return null;
-  const guestStatus = detail?.status?.status || guest.status || 'Unknown';
+  const guestStatus = detail?.status?.status || live?.status || 'Unknown';
   const running = isRunning(guestStatus);
   // A VM's process can be running while the VM itself is paused or halted by a disk error.
   const runState = detail?.status?.qmpstatus || guestStatus;
   const statusText = isTemplate(guest) ? 'Template' : isRunning(runState) ? 'Running' : runState;
+  const uptime = live?.uptime || detail?.status?.uptime;
   const cfg = detail?.config || {};
   const serialPorts = Object.keys(cfg).filter((k) => /^serial[0-3]$/.test(k));
   const netKeys = Object.keys(cfg).filter((k) => /^net\d+$/.test(k));
@@ -732,7 +745,7 @@ function GuestDetailDrawer({
                 ['Memory', memoryText(cfg, guest)],
                 ['OS Type', cfg.ostype || '—'],
                 ['Node', guest.node],
-                ['Uptime', running ? formatDuration(detail?.status?.uptime ?? guest.uptime) : '—'],
+                ['Uptime', running && uptime ? formatDuration(uptime) : '—'],
               ].map(([k, v]) => (
                 <div key={String(k)} className="p-3.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]">
                   <div className="text-[11px] font-mono uppercase text-[var(--text-soft)]">{k}</div>
@@ -946,6 +959,7 @@ function GuestDetailDrawer({
 function CreateGuestDrawer({
   open,
   nodes,
+  defaultNode,
   onClose,
   onCreated,
   toast,
@@ -953,12 +967,13 @@ function CreateGuestDrawer({
 }: {
   open: boolean;
   nodes: string[];
+  defaultNode: string;
   onClose: () => void;
   onCreated: (taskInfo?: { node: string; upid: string; title: string }) => void;
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
 }) {
-  const [node, setNode] = useState(nodes[0] || '');
+  const [node, setNode] = useState(''); // empty until someone picks one
   const [catalog, setCatalog] = useState<any>(null);
   const [type, setType] = useState<'qemu' | 'lxc'>('lxc');
   const [vmid, setVmid] = useState('');
@@ -974,7 +989,7 @@ function CreateGuestDrawer({
   const [sshPublicKeys, setSshPublicKeys] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const activeNode = node && nodes.includes(node) ? node : nodes[0] || '';
+  const activeNode = nodes.includes(node) ? node : defaultNode;
   const requiredContent = type === 'qemu' ? 'images' : 'rootdir';
   const filteredStorages = (catalog?.storages || []).filter((s: any) => {
     if (!s?.content) return true;

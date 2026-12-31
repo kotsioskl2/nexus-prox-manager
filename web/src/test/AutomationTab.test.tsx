@@ -1,6 +1,6 @@
 import React from 'react';
-import { render, screen, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import { AutomationTab } from '../views/ops/AutomationTab';
 import type { AutomationPolicy, ProxmoxResource, StatusResponse } from '../types';
 import { Failure, fakeApi } from './fakeApi';
@@ -99,6 +99,55 @@ describe('AutomationTab', () => {
     // Node runs on UTC when TZ is misspelled.
     rerender(tab({}, { timezone: 'Nicosia' }));
     expect(screen.getByText(/^Schedules run in UTC time.*"Nicosia", which is not a valid timezone/)).toBeInTheDocument();
+  });
+
+  it('shows the clock the server really runs on, whatever TZ says', () => {
+    vi.useFakeTimers({ now: new Date('2026-07-01T10:00:00Z') });
+    try {
+      for (const [timezone, utcOffsetMinutes, zone, clockAt, note] of [
+        ['asia/nicosia', 0, 'UTC', '10:00', /"asia\/nicosia", but the server does not follow it/], // a browser accepts it, the server does not
+        ['GMT+2', -120, 'UTC-2', '08:00', /"GMT\+2", which is not a valid timezone/],
+        ['Asia/Kolkata', 330, 'Asia/Kolkata', '15:30', /Set by TZ/],
+        ['', 345, 'UTC+5:45', '15:45', /Set by TZ/],
+      ] as const) {
+        const clock = new Date(`2026-07-01T${clockAt}:00`).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const { unmount } = render(tab({ automation: { policies: [{ ...policy, lastResult: null }], maintenanceWindows: [], alerts: [], utcOffsetMinutes } }, { timezone }));
+        const description = screen.getByText(/^Schedules run in/);
+        expect(description).toHaveTextContent(`Schedules run in ${zone} time, where it is ${clock} now`);
+        expect(description).toHaveTextContent(note);
+        expect(screen.getByLabelText(`Time (${zone})`)).toBeInTheDocument();
+        expect(screen.getByText(new RegExp(`· 02:00 ${zone.replace('+', '\\+')} ·`))).toBeInTheDocument();
+        unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers only storage on the node of the chosen guest, and says when there is none', async () => {
+    const fetchSpy = fakeApi({ '/backup-policies': { policy: {} } });
+    const on = (node: string, storage: string): ProxmoxResource => ({ id: `storage/${node}/${storage}`, type: 'storage', node, storage, content: 'backup' });
+    const elsewhere: ProxmoxResource = { ...guest, id: 'qemu/201', node: 'pve2', vmid: 201 };
+    const nowhere: ProxmoxResource = { ...guest, id: 'qemu/301', node: 'pve3', vmid: 301 };
+    render(tab({
+      automation: { policies: [], maintenanceWindows: [], alerts: [] },
+      guests: [guest, elsewhere, nowhere],
+      storages: [on('pve2', 'usb'), on('pve2', 'nas'), on('pve', 'nas')],
+    }));
+    const choose = (key: string) => fireEvent.change(screen.getByLabelText('Guest'), { target: { value: key } });
+    const offered = () => within(screen.getByLabelText('Storage')).getAllByRole('option').map((option) => option.textContent);
+    expect(offered()).toEqual(['nas']);
+    choose('qemu:pve2:201');
+    expect(offered()).toEqual(['usb', 'nas']);
+    fireEvent.change(screen.getByLabelText('Storage'), { target: { value: 'usb' } });
+    choose('qemu:pve:101');
+    fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    // What is sent, not what is shown: a dropdown shows its first option when its real value is missing.
+    expect(JSON.parse(String(fetchSpy.mock.calls[0][1]!.body))).toMatchObject({ node: 'pve', vmid: 101, storage: 'nas' });
+    choose('qemu:pve3:301');
+    expect(offered()).toEqual(['No backup storage visible on pve3']);
+    expect(screen.getByRole('button', { name: 'Save schedule' })).toBeDisabled();
   });
 
   it('does not report "none" or "all quiet" when nothing was loaded', () => {

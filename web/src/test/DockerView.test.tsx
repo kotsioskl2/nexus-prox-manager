@@ -67,6 +67,42 @@ describe('DockerView', () => {
     expect(kpi('Compose Stacks')).toBe('—');
   });
 
+  it('does not blame the Docker socket when NEXUS itself did not answer', async () => {
+    let answer: unknown = new Failure('Too many requests.', 429);
+    show({ '/api/docker/status': () => answer });
+    expect(await screen.findByText('Could not load Docker status')).toBeInTheDocument();
+    expect(screen.getByText('Too many requests.')).toBeInTheDocument();
+    expect(screen.queryByText(/socket|run\.sh docker/)).not.toBeInTheDocument();
+
+    answer = { available: false, message: 'Docker socket not found at /var/run/docker.sock.' };
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Docker socket is not connected')).toBeInTheDocument();
+  });
+
+  const listRequests = (fetchSpy: ReturnType<typeof show>) => fetchSpy.mock.calls.filter(([url]) => url === '/api/docker/containers').length;
+
+  it('says that Docker is still stopping a slow container, until the next refresh', async () => {
+    const toast = vi.fn();
+    const fetchSpy = show({ '/api/docker/containers/web/stop': { accepted: true, pending: true } }, toast);
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+    expect(await screen.findByText('Docker is still stopping this container. Press Refresh to check again.')).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith('Stop sent for web.');
+    expect(listRequests(fetchSpy)).toBe(2);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(screen.queryByText(/still stopping/)).not.toBeInTheDocument();
+  });
+
+  it('shows an action Docker refused as an error, and what the container does now', async () => {
+    const toast = vi.fn();
+    const fetchSpy = show({ '/api/docker/containers/web/restart': new Failure('Docker API error: no space left on device', 400) }, toast);
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Docker API error: no space left on device', 'error'));
+    expect(screen.queryByText(/Docker is still/)).not.toBeInTheDocument();
+    await waitFor(() => expect(listRequests(fetchSpy)).toBe(2));
+  });
+
   it('tells "Compose is not set up" apart from "no stacks found"', async () => {
     show({ '/api/docker/compose/projects': { configured: false, projects: [] } });
     fireEvent.click(await screen.findByRole('tab', { name: 'Stacks & Images' }));

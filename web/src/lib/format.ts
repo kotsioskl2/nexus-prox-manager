@@ -115,7 +115,8 @@ export function pickPrimaryNode<T extends { status?: string }>(nodes: T[] | null
 
 /** False for storage Proxmox cannot reach right now (e.g. a NAS that is switched off). */
 export function isStorageAvailable(s: { status?: string; maxdisk?: number; total?: number }): boolean {
-  return (!s.status || s.status === 'available') && Number(s.maxdisk ?? s.total ?? 0) > 0;
+  // A size of 0 does not mean offline: Proxmox has no size for an iSCSI target.
+  return s.status ? s.status === 'available' : Number(s.maxdisk ?? s.total ?? 0) > 0;
 }
 
 export type TaskTone = 'cyan' | 'green' | 'amber' | 'red';

@@ -212,6 +212,8 @@ export interface ThresholdAlert {
 }
 
 export interface AutomationResponse {
+  /** How far the server's clock is ahead of UTC; an older server does not say. */
+  utcOffsetMinutes?: number;
   policies: AutomationPolicy[];
   maintenanceWindows: MaintenanceWindow[];
   alerts: ThresholdAlert[];
@@ -256,6 +258,8 @@ export interface DockerContainer {
 
 export interface DockerStatus {
   available: boolean;
+  /** NEXUS did not answer, so nothing is known about Docker. */
+  failed?: boolean;
   name?: string;
   version?: string;
   apiVersion?: string;

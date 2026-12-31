@@ -67,6 +67,8 @@ export function DockerView({
   const [composeConfigured, setComposeConfigured] = useState(true);
   const [loadedAt, setLoadedAt] = useState<number | null>(null);
   const [containerBusy, setContainerBusy] = useState<string | null>(null);
+  // The container Docker was still working on when NEXUS stopped waiting; gone with the next reload.
+  const [unfinished, setUnfinished] = useState<{ id: string; text: string } | null>(null);
   const [composeBusy, setComposeBusy] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [inspectTarget, setInspectTarget] = useState<{ container: DockerContainer; mode: 'logs' | 'config' } | null>(null);
@@ -74,9 +76,10 @@ export function DockerView({
   async function loadAll() {
     setLoading(true);
     setContainersError('');
+    setUnfinished(null);
     try {
       const [st, contResult] = await Promise.all([
-        api<DockerStatus>('/api/docker/status').catch((e) => ({ available: false, message: e.message })),
+        api<DockerStatus>('/api/docker/status').catch((e) => ({ available: false, failed: true, message: e.message })),
         api<any>('/api/docker/containers')
           .then((r) => ({ ok: true as const, data: r }))
           .catch((e) => ({ ok: false as const, error: e.message })),
@@ -133,14 +136,20 @@ export function DockerView({
     });
     if (!ok) return;
     setContainerBusy(c.id);
+    let pending = false;
     try {
-      await api(`/api/docker/containers/${encodeURIComponent(c.id)}/${action}`, { method: 'POST', body: '{}' });
+      const res = await api(`/api/docker/containers/${encodeURIComponent(c.id)}/${action}`, { method: 'POST', body: '{}' });
+      pending = Boolean(res.pending);
       toast(`${label} sent for ${c.name}.`);
-      loadAll();
     } catch (err: any) {
       toast(err.message, 'error');
     } finally {
       setContainerBusy(null);
+    }
+    loadAll();
+    if (pending) {
+      const doing = { start: 'starting', stop: 'stopping', restart: 'restarting' }[action];
+      setUnfinished({ id: c.id, text: `Docker is still ${doing} this container. Press Refresh to check again.` });
     }
   }
 
@@ -250,7 +259,16 @@ export function DockerView({
         </div>
       </div>
 
-      {!status?.available && status !== null && (
+      {status?.failed && (
+        <EmptyState
+          icon={<ShieldAlert className="w-7 h-7 text-rose-400" />}
+          title="Could not load Docker status"
+          description={status.message}
+          action={<Button size="sm" variant="secondary" onClick={loadAll}>Retry</Button>}
+        />
+      )}
+
+      {status && !status.available && !status.failed && (
         <div className="nexus-card p-5 border-amber-400/30 bg-amber-400/[0.06] flex items-start gap-3">
           <ShieldAlert className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
           <div className="text-sm">
@@ -347,18 +365,22 @@ export function DockerView({
                       </div>
                     </div>
 
+                    {unfinished?.id === c.id && (
+                      <p className="text-xs px-3 py-2 rounded-lg border bg-amber-400/10 border-amber-400/30 text-amber-200">{unfinished.text}</p>
+                    )}
+
                     <div className="flex flex-wrap gap-2">
                       {up ? (
                         <>
-                          <Button size="sm" variant="secondary" disabled={containerBusy === c.id} onClick={() => containerAction(c, 'restart')}>
+                          <Button size="sm" variant="secondary" disabled={containerBusy !== null} onClick={() => containerAction(c, 'restart')}>
                             <RotateCcw className="w-3.5 h-3.5" /> Restart
                           </Button>
-                          <Button size="sm" variant="secondary" disabled={containerBusy === c.id} onClick={() => containerAction(c, 'stop')}>
+                          <Button size="sm" variant="secondary" disabled={containerBusy !== null} onClick={() => containerAction(c, 'stop')}>
                             <Square className="w-3.5 h-3.5" /> Stop
                           </Button>
                         </>
                       ) : (
-                        <Button size="sm" variant="primary" disabled={containerBusy === c.id} onClick={() => containerAction(c, 'start')}>
+                        <Button size="sm" variant="primary" disabled={containerBusy !== null} onClick={() => containerAction(c, 'start')}>
                           <Play className="w-3.5 h-3.5" /> Start
                         </Button>
                       )}
@@ -393,8 +415,8 @@ export function DockerView({
           ) : (
             <EmptyState
               icon={<Box className="w-7 h-7" />}
-              title={status.available ? 'No containers found' : 'Docker unavailable'}
-              description={status.available ? 'Start a container or Compose stack to see it here.' : 'Enable Docker socket integration with ./run.sh docker.'}
+              title={status.available || status.failed ? 'No containers found' : 'Docker unavailable'}
+              description={status.available || status.failed ? 'Start a container or Compose stack to see it here.' : 'Enable Docker socket integration with ./run.sh docker.'}
             />
           )}
         </div>

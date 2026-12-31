@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { config } from './config.js';
 
 const CLIENT_MAX_API_VERSION = '1.57';
@@ -352,13 +353,16 @@ export async function getDockerContainerDetails(id) {
   };
 }
 
-export async function performDockerAction({ id, action }) {
+export async function performDockerAction({ id, action, waitMs = 30_000 }) {
   const safeId = safeContainerId(id);
   const actions = new Set(['start', 'stop', 'restart']);
   if (!actions.has(action)) throw new Error('Unsupported Docker action.');
   const suffix = action === 'stop' ? '?t=10' : '';
-  await requestDocker(`/containers/${safeId}/${action}${suffix}`, { method: 'POST' });
-  return { accepted: true, id, action };
+  // Docker only answers when it is done: after 10 seconds for a container that ignores the stop signal, or later if it is allowed
+  // more time. No answer yet is therefore not a failure. The request stays open, because hanging up could cut the stop short.
+  const request = requestDocker(`/containers/${safeId}/${action}${suffix}`, { method: 'POST', timeoutMs: 10 * 60_000 });
+  const pending = await Promise.race([request.then(() => false), delay(waitMs, true, { ref: false })]);
+  return { accepted: true, id, action, ...(pending ? { pending: true } : {}) };
 }
 
 

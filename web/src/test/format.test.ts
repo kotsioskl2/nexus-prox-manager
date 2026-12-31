@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatCpuModel, formatDateTime, formatPercent, withGaps } from '../lib/format';
+import { formatCpuModel, formatDateTime, formatPercent, isStorageAvailable, withGaps } from '../lib/format';
 
 const MINUTE = 60_000;
 const at = (...minutes: number[]) => minutes.map((m) => ({ time: m * MINUTE, cpu: 5 }));
@@ -24,6 +24,15 @@ describe('CPU texts', () => {
     [undefined, ''],
   ])('shortens the processor name %s', (model, text) => {
     expect(formatCpuModel(model)).toBe(text);
+  });
+});
+
+describe('isStorageAvailable', () => {
+  it('goes by the status, because Proxmox has no size for an iSCSI target', () => {
+    expect(isStorageAvailable({ status: 'available', maxdisk: 0 })).toBe(true);
+    expect(isStorageAvailable({ status: 'unknown', maxdisk: 100 })).toBe(false);
+    expect(isStorageAvailable({ maxdisk: 100 })).toBe(true);
+    expect(isStorageAvailable({ maxdisk: 0 })).toBe(false);
   });
 });
 

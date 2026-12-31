@@ -249,7 +249,7 @@ async function stopChild(child) {
   clearTimeout(timer);
 }
 
-async function startLiveServer({ trustProxy = false, pveUrl = 'https://127.0.0.1:8006', pveCaFile = '', dataFiles = {} } = {}) {
+async function startLiveServer({ trustProxy = false, pveUrl = 'https://127.0.0.1:8006', pveCaFile = '', dataFiles = {}, extraEnv = {}, nodeArgs = [] } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-live-srv-'));
   for (const [name, data] of Object.entries(dataFiles)) fs.writeFileSync(path.join(dataDir, name), JSON.stringify(data));
   const port = await getFreePort();
@@ -268,8 +268,9 @@ async function startLiveServer({ trustProxy = false, pveUrl = 'https://127.0.0.1
     PVE_CA_FILE: pveCaFile,
     TRUST_PROXY: String(trustProxy),
     NEXUS_DATA_DIR: dataDir,
+    ...extraEnv,
   });
-  const child = spawn(process.execPath, [path.join(REPO_ROOT, 'src', 'server.js')], {
+  const child = spawn(process.execPath, [...nodeArgs, path.join(REPO_ROOT, 'src', 'server.js')], {
     cwd: REPO_ROOT,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -926,6 +927,49 @@ test('live src/server.js automation tick with missing readings', { skip: OPENSSL
   }
 });
 
+test('live src/server.js says how a slow Docker stop stands and which clock schedules run on', async (t) => {
+  const socketPath = path.join(os.tmpdir(), `nexus-docker-route-${process.pid}.sock`);
+  const engine = http.createServer((req, res) => {
+    if (req.url === '/version') return res.end(JSON.stringify({ ApiVersion: '1.53', MinAPIVersion: '1.44' }));
+    if (req.url.includes('/stop')) return undefined; // Docker answers once the container has stopped
+    res.writeHead(500);
+    return res.end(JSON.stringify({ message: 'no space left on device' }));
+  });
+  await new Promise((resolve) => engine.listen(socketPath, resolve));
+  t.after(async () => {
+    await closeServer(engine);
+    fs.rmSync(socketPath, { force: true });
+  });
+  // NEXUS waits 30 seconds for Docker; this makes them 0.3.
+  const hurry = `import timers from 'node:timers/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const wait = timers.setTimeout;
+    timers.setTimeout = (ms, ...rest) => wait(ms / 100, ...rest);
+    syncBuiltinESMExports();`;
+  const srv = await startLiveServer({
+    extraEnv: { DOCKER_SOCKET_PATH: socketPath, TZ: 'GMT+2' }, // read the POSIX way: two hours behind UTC
+    nodeArgs: ['--import', `data:text/javascript,${encodeURIComponent(hurry)}`],
+  });
+  t.after(() => srv.stop());
+  const login = await httpRequest({ port: srv.port, method: 'POST', path: '/api/auth/login', headers: { Origin: srv.origin }, body: { username: 'admin', password: TEST_PASSWORD } });
+  const headers = { Origin: srv.origin, Cookie: parseCookiePair(login.headers['set-cookie']) };
+  const act = (action) => httpRequest({ port: srv.port, method: 'POST', path: `/api/docker/containers/web/${action}`, headers, body: {} });
+
+  const stop = await act('stop');
+  assert.equal(stop.status, 202);
+  assert.equal(stop.json.pending, true);
+  const restart = await act('restart');
+  assert.equal(restart.status, 400);
+  assert.match(restart.json.error, /no space left on device/);
+  const audit = await httpRequest({ port: srv.port, path: '/api/audit', headers });
+  const outcome = (action) => audit.json.events.find((event) => event.action === action).outcome;
+  assert.equal(outcome('docker.stop'), 'sent');
+  assert.equal(outcome('docker.restart'), 'rejected');
+
+  const automation = await httpRequest({ port: srv.port, path: '/api/automation', headers });
+  assert.equal(automation.json.utcOffsetMinutes, -120);
+});
+
 test('live src/server.js HTTP/WS integration (TRUST_PROXY=true, CRUD, state import/export, logout-all, WS)', { skip: OPENSSL_SKIP }, async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-srv-cert-b-'));
   const certs = generateSelfSignedCert(OPENSSL_BIN, tempDir);
@@ -1088,6 +1132,14 @@ test('live src/server.js HTTP/WS integration (TRUST_PROXY=true, CRUD, state impo
     assert.equal(afterImport.json.bookmarks.length, 2);
     assert.equal(afterImport.json.backupPolicies.length, 2);
     assert.equal(afterImport.json.maintenanceWindows.length, 2);
+
+    // An export carries its history along and outgrows the normal limit, which stays in place for everything else
+    const post = (reqPath, body) => httpRequest({ port: srv.port, method: 'POST', path: reqPath, headers: { Origin: srv.origin, Cookie: cookie }, body });
+    const history = 'x'.repeat(100 * 1024);
+    assert.equal((await post('/api/import-state', { ...afterImport.json, audit: [{ detail: history }] })).status, 200);
+    const oversized = await post('/api/bookmarks', { name: 'Big', url: 'https://big.local', description: history });
+    assert.match(oversized.json.error, /too large/);
+    assert.equal((await post('/api/import-state', { audit: [{ detail: 'x'.repeat(1024 * 1024) }] })).status, 413);
 
     // Raw WebSocket upgrade rejections on /api/console/ws
     const wsKey = randomBytes(16).toString('base64');

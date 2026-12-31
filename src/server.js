@@ -30,6 +30,7 @@ const eacTariffPath = path.resolve(__dirname, '../data/eac-tariff.json');
 try { appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')).version || appVersion; } catch { /* ignore */ }
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
 const MAX_BODY_BYTES = 16 * 1024;
+const MAX_IMPORT_BYTES = 1024 * 1024;
 const loginAttempts = new Map();
 const guestConsoleSessions = new Map();
 const pendingGuestConsoles = new Set();
@@ -73,7 +74,7 @@ function sendJson(res, status, value, headers = {}) {
   res.end(JSON.stringify(value));
 }
 
-function readJson(req) {
+function readJson(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -82,7 +83,7 @@ function readJson(req) {
       if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       size += buf.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         settled = true;
         const err = new Error('Request body is too large.');
         err.statusCode = 413;
@@ -549,7 +550,7 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/import-state' && req.method === 'POST') {
       try {
-        const body = await readJson(req);
+        const body = await readJson(req, MAX_IMPORT_BYTES);
         const summary = {
           bookmarks: { imported: 0, skipped: 0 },
           backupPolicies: { imported: 0, skipped: 0 },
@@ -627,7 +628,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/automation' && req.method === 'GET') {
-      return sendJson(res, 200, { policies: listBackupPolicies(), maintenanceWindows: listMaintenanceWindows(), alerts: listAlerts(Number(url.searchParams.get('alertLimit') || 100)), webhookConfigured: Boolean(config.webhookUrl), webhookFormat: config.webhookUrl ? detectWebhookFormat(config.webhookUrl, config.webhookFormat) : config.webhookFormat, metrics: listMetrics({ hours: Number(url.searchParams.get('hours') || 24), limit: 500 }) });
+      // utcOffsetMinutes: schedules follow the server's clock, which is not what TZ says when TZ is misspelled.
+      return sendJson(res, 200, { utcOffsetMinutes: -new Date().getTimezoneOffset(), policies: listBackupPolicies(), maintenanceWindows: listMaintenanceWindows(), alerts: listAlerts(Number(url.searchParams.get('alertLimit') || 100)), webhookConfigured: Boolean(config.webhookUrl), webhookFormat: config.webhookUrl ? detectWebhookFormat(config.webhookUrl, config.webhookFormat) : config.webhookFormat, metrics: listMetrics({ hours: Number(url.searchParams.get('hours') || 24), limit: 500 }) });
     }
 
     if (pathname === '/api/automation/maintenance-windows' && req.method === 'GET') {
@@ -881,7 +883,7 @@ const server = http.createServer(async (req, res) => {
       const [, id, action] = dockerActionMatch;
       try {
         const result = config.demo ? { accepted: true, id, action, demo: true } : await performDockerAction({ id, action });
-        recordAudit({ action: `docker.${action}`, target: id, outcome: config.demo ? 'simulated' : 'accepted' });
+        recordAudit({ action: `docker.${action}`, target: id, outcome: config.demo ? 'simulated' : result.pending ? 'sent' : 'accepted', detail: result.pending ? 'Docker was still working on it when NEXUS stopped waiting.' : '' });
         return sendJson(res, 202, result);
       } catch (error) {
         recordAudit({ action: `docker.${action}`, target: id, outcome: 'rejected', detail: error.message });

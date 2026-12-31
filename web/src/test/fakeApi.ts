@@ -8,7 +8,7 @@ export class Failure {
   ) {}
 }
 
-/** Answers fetch with the longest route contained in the URL. A route may be a value, a Failure, or a function returning either. */
+/** Answers fetch with the longest route contained in the URL. A route may be a value, a Failure, or a function returning either (or a promise of it). */
 export function fakeApi(routes: Record<string, unknown>) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
@@ -16,7 +16,7 @@ export function fakeApi(routes: Record<string, unknown>) {
       .filter((k) => url.includes(k))
       .sort((a, b) => b.length - a.length)[0];
     const route = key === undefined ? new Failure(`No fake answer for ${url}`, 404) : routes[key];
-    const value = typeof route === 'function' ? route(url, init) : route;
+    const value = typeof route === 'function' ? await route(url, init) : route;
     const failed = value instanceof Failure;
     return new Response(JSON.stringify(failed ? { error: value.error } : value), {
       status: failed ? value.status : 200,

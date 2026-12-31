@@ -86,6 +86,16 @@ describe('SettingsView', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith(message));
   });
 
+  it('imports only what can be imported, not the alerts and history that make an export large', async () => {
+    const toast = show({}, { '/api/import-state': { summary: { bookmarks: { imported: 1, skipped: 0 } } } });
+    const settings = { bookmarks: [{ name: 'NAS' }], backupPolicies: [{ vmid: 101 }], maintenanceWindows: [{ label: 'Updates' }] };
+    const file = new File([JSON.stringify({ app: 'NEXUS Server Manager', ...settings, alerts: [{ id: 'a' }], audit: [{ action: 'x' }] })], 'state.json');
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    const [, init] = vi.mocked(globalThis.fetch).mock.calls.find(([url]) => url === '/api/import-state')!;
+    expect(JSON.parse(String(init!.body))).toEqual(settings);
+  });
+
   it('says when an import skipped entries', async () => {
     const toast = show({}, {
       '/api/import-state': { summary: { bookmarks: { imported: 0, skipped: 2 }, backupPolicies: { imported: 0, skipped: 1 }, maintenanceWindows: { imported: 0, skipped: 0 } } },

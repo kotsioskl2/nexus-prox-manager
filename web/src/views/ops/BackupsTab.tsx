@@ -36,10 +36,9 @@ export function BackupsTab({
   };
   const backupStorages = storages.filter((s) => hasContent(s, 'backup'));
   const usableBackupStorages = backupStorages.length ? backupStorages : storages;
-  const defaultStorage =
-    usableBackupStorages.find((s) => s.storage === 'local')?.storage ||
-    usableBackupStorages[0]?.storage ||
-    '';
+  // A storage may exist on one node only, so each form offers just what is on its own node.
+  const storagesOn = (node: string) => usableBackupStorages.filter((s) => s.node === node);
+  const firstChoice = (list: ProxmoxResource[]) => list.find((s) => s.storage === 'local')?.storage || list[0]?.storage || '';
 
   const [snapGuest, setSnapGuest] = useState(defaultSnapKey);
   const [snapName, setSnapName] = useState('');
@@ -47,24 +46,32 @@ export function BackupsTab({
   const [snapBusy, setSnapBusy] = useState(false);
 
   const [bkGuest, setBkGuest] = useState(defaultGuestKey);
-  const [bkStorage, setBkStorage] = useState(defaultStorage);
+  const bkNode = parseGuest(bkGuest).node;
+  const bkStorages = storagesOn(bkNode);
+  const [bkStorage, setBkStorage] = useState(firstChoice(bkStorages));
   const [bkMode, setBkMode] = useState('snapshot');
-  const [preflight, setPreflight] = useState<{ tone: 'info' | 'amber' | 'red'; text: string } | null>(null);
+  // Both checks remember what they were about: the answer may arrive after another choice was made.
+  const spaceQuestion = `${bkGuest} ${bkStorage}`;
+  const [preflight, setPreflight] = useState<{ about: string; tone: 'info' | 'amber' | 'red'; text: string } | null>(null);
   const [preflightBusy, setPreflightBusy] = useState(false);
   const [bkBusy, setBkBusy] = useState(false);
 
-  const [backupStorage, setBackupStorage] = useState(defaultStorage);
+  const archiveStorages = storagesOn(primaryNode);
+  const [backupStorage, setBackupStorage] = useState(firstChoice(archiveStorages));
   const [backups, setBackups] = useState<any[]>([]);
   // Kept apart from an empty list, so "failed" and "still loading" never read as "no backups".
   const [listLoading, setListLoading] = useState(true);
   const [backupsError, setBackupsError] = useState('');
   const [retentionError, setRetentionError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
-  const [resArchive, setResArchive] = useState('');
+  const [chosenArchive, setResArchive] = useState('');
+  // The dropdown cannot show an archive that is not in the list, so the form must not use it either.
+  const resArchive = backups.some((b) => (b.volid || b.id) === chosenArchive) ? chosenArchive : '';
   const [resType, setResType] = useState<'qemu' | 'lxc'>('qemu');
   const [resNewId, setResNewId] = useState('');
   const [resTargetStorage, setResTargetStorage] = useState('');
-  const [restoreCheck, setRestoreCheck] = useState<{ ok: boolean; text: string } | null>(null);
+  const restoreQuestion = [primaryNode, resType, resArchive, resNewId, resTargetStorage].join(' ');
+  const [restoreCheck, setRestoreCheck] = useState<{ about: string; ok: boolean; text: string } | null>(null);
   const [restoreCheckBusy, setRestoreCheckBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
 
@@ -74,7 +81,7 @@ export function BackupsTab({
   const [activeTask, setActiveTask] = useState<{ node: string; upid: string; title: string } | null>(null);
 
   const requiredRestoreContent = resType === 'qemu' ? 'images' : 'rootdir';
-  const restoreStorages = storages.filter((s) => hasContent(s, requiredRestoreContent));
+  const restoreStorages = storages.filter((s) => s.node === primaryNode && hasContent(s, requiredRestoreContent));
 
   useEffect(() => {
     // A choice that is gone must be replaced too: the dropdown would show the first guest while the form still sent the old one.
@@ -83,12 +90,12 @@ export function BackupsTab({
       setBkGuest(defaultGuestKey);
       setPreflight(null);
     }
-    if (!usableBackupStorages.some((s) => s.storage === bkStorage)) {
-      setBkStorage(defaultStorage);
+    if (!bkStorages.some((s) => s.storage === bkStorage)) {
+      setBkStorage(firstChoice(bkStorages));
       setPreflight(null);
     }
-    if (!usableBackupStorages.some((s) => s.storage === backupStorage)) setBackupStorage(defaultStorage);
-  }, [guests, storages, snapGuest, bkGuest, bkStorage, backupStorage]);
+    if (!archiveStorages.some((s) => s.storage === backupStorage)) setBackupStorage(firstChoice(archiveStorages));
+  }, [guests, storages, primaryNode, snapGuest, bkGuest, bkStorage, backupStorage]);
 
   useEffect(() => {
     if (resTargetStorage && !restoreStorages.some((s) => s.storage === resTargetStorage)) {
@@ -169,11 +176,12 @@ export function BackupsTab({
         ? 'low free space — check before starting'
         : 'advisory only';
       setPreflight({
+        about: spaceQuestion,
         tone: res.capacity?.enoughForEstimate === false ? 'amber' : 'info',
         text: `Free: ${avail !== null && avail !== undefined ? formatBytes(avail) : 'Unknown'} · Est: ${est ? formatBytes(est) : 'Unknown'} — ${verdict}`,
       });
     } catch (err: any) {
-      setPreflight({ tone: 'red', text: `Check failed: ${err.message}` });
+      setPreflight({ about: spaceQuestion, tone: 'red', text: `Check failed: ${err.message}` });
     } finally {
       setPreflightBusy(false);
     }
@@ -225,13 +233,14 @@ export function BackupsTab({
         ? `${res.target.storage} accepts ${resType} disks`
         : 'no target storage was chosen, so none was checked';
       setRestoreCheck({
+        about: restoreQuestion,
         ok,
         text: ok
           ? `Compatible — the archive is still listed, ID ${resNewId} is unused, ${target}. The backup contents were not verified.`
           : (res.errors || [res.message || 'Check failed']).join(' · '),
       });
     } catch (err: any) {
-      setRestoreCheck({ ok: false, text: err.message });
+      setRestoreCheck({ about: restoreQuestion, ok: false, text: err.message });
     } finally {
       setRestoreCheckBusy(false);
     }
@@ -244,7 +253,7 @@ export function BackupsTab({
     const phrase = `RESTORE ${newVmid}`;
     const res = await confirm({
       title: `Restore into new guest ${newVmid}?`,
-      message: `Archive: ${resArchive}\nOverwriting existing guests is disabled.`,
+      message: `Node: ${primaryNode}\nArchive: ${resArchive}\nOverwriting existing guests is disabled.`,
       confirmLabel: 'Restore guest',
       tone: 'primary',
       expectedText: phrase,
@@ -329,9 +338,10 @@ export function BackupsTab({
             <div className="grid grid-cols-2 gap-3">
               <Field label="Storage">
                 <select className="nexus-input" value={bkStorage} onChange={(e) => { setBkStorage(e.target.value); setPreflight(null); }} required>
-                  {usableBackupStorages.map((s) => (
+                  {bkStorages.map((s) => (
                     <option key={s.storage} value={s.storage}>{s.storage}</option>
                   ))}
+                  {!bkStorages.length && bkNode && <option value="">{`No backup storage visible on ${bkNode}`}</option>}
                 </select>
               </Field>
               <Field label="Mode">
@@ -342,7 +352,7 @@ export function BackupsTab({
                 </select>
               </Field>
             </div>
-            {preflight && (
+            {preflight?.about === spaceQuestion && (
               <div
                 className={cn(
                   'text-xs px-3 py-2 rounded-lg border',
@@ -369,7 +379,7 @@ export function BackupsTab({
       </div>
 
       <Card>
-        <CardHeader eyebrow="Disaster Recovery" title="Restore archive to a new guest ID" description="Run compatibility check first. NEXUS never overwrites an existing guest." />
+        <CardHeader eyebrow="Disaster Recovery" title="Restore archive to a new guest ID" description={`${primaryNode ? `The new guest is created on node ${primaryNode}. ` : ''}Run compatibility check first. NEXUS never overwrites an existing guest.`} />
         <form onSubmit={submitRestore} className="space-y-3">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
             <Field label="Backup storage">
@@ -382,9 +392,10 @@ export function BackupsTab({
                   setRestoreCheck(null);
                 }}
               >
-                {usableBackupStorages.map((s) => (
+                {archiveStorages.map((s) => (
                   <option key={s.storage} value={s.storage}>{s.storage}</option>
                 ))}
+                {!archiveStorages.length && primaryNode && <option value="">{`No backup storage visible on ${primaryNode}`}</option>}
               </select>
             </Field>
             <Field label="Archive" className="lg:col-span-2">
@@ -401,7 +412,9 @@ export function BackupsTab({
                 required
               >
                 <option value="">
-                  {backupsError
+                  {!primaryNode || !backupStorage
+                    ? 'No storage to read'
+                    : backupsError
                     ? 'Could not list archives'
                     : listLoading && !backups.length
                     ? 'Loading archives…'
@@ -434,7 +447,7 @@ export function BackupsTab({
               {restoreBusy ? 'Restoring…' : 'Restore as new guest'}
             </Button>
           </div>
-          {restoreCheck && (
+          {restoreCheck?.about === restoreQuestion && (
             <div className={`flex items-start gap-2 text-xs px-3 py-2.5 rounded-xl border ${restoreCheck.ok ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200' : 'bg-rose-500/10 border-rose-400/30 text-rose-200'}`}>
               {restoreCheck.ok ? <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" /> : <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />}
               <span>{restoreCheck.text}</span>

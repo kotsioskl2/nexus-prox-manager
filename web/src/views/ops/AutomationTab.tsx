@@ -17,13 +17,20 @@ const DAY_LABELS = [
 
 const guestKey = (g: ProxmoxResource) => `${g.type}:${g.node}:${g.vmid}`;
 
-/** Wall-clock time right now in a timezone (this device's when omitted); '' when the name is not a real timezone. */
-function clockIn(timeZone?: string): string {
+/** Wall-clock time in a timezone (this device's when omitted); '' when the name is not a real timezone. */
+function clockIn(timeZone: string | undefined, at: number): string {
   try {
-    return new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit', timeZone }).format(new Date());
+    return new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit', timeZone }).format(at);
   } catch {
     return '';
   }
+}
+
+/** "UTC", "UTC+3" or "UTC-3:30". */
+function utcName(minutes: number): string {
+  if (!minutes) return 'UTC';
+  const rest = Math.abs(minutes) % 60;
+  return `UTC${minutes > 0 ? '+' : '-'}${Math.floor(Math.abs(minutes) / 60)}${rest ? `:${String(rest).padStart(2, '0')}` : ''}`;
 }
 
 /** "accepted" only means Proxmox queued the backup, so ask Proxmox how that task really ended. */
@@ -124,14 +131,21 @@ export function AutomationTab({
   const markedForBackup = storages.filter((s) => !s.content || s.content.split(',').some((v) => v.trim() === 'backup'));
   // Same fallback as the manual backup form.
   const backupStorages = markedForBackup.length ? markedForBackup : storages;
-  const defaultStorage = backupStorages.find((s) => s.storage === 'local')?.storage || backupStorages[0]?.storage || '';
-  // Node falls back to UTC when TZ is not a real timezone name.
   const timezone = status?.timezone || '';
-  const zone = timezone && !clockIn(timezone) ? 'UTC' : timezone;
-  const zoneClock = zone ? clockIn(zone) : '';
-  const deviceClock = clockIn();
+  const now = Date.now();
+  const namedClock = timezone && clockIn(timezone, now);
+  // An older server does not send its offset, but Node falls back to UTC when TZ is not a real timezone name.
+  const offset = automation?.utcOffsetMinutes ?? (timezone && !namedClock ? 0 : null);
+  const zoneClock = offset === null ? namedClock : clockIn('UTC', now + offset * 60_000);
+  // Only use the name when it agrees with the server's clock: Node also ignores a name in the wrong upper or lower case.
+  const zone = offset === null || zoneClock === namedClock ? timezone : utcName(offset);
+  const deviceClock = clockIn(undefined, now);
 
   const [autoGuest, setAutoGuest] = useState(defaultGuestKey);
+  // A storage may exist on one node only, and a schedule on another node's storage would fail every night too.
+  const guestNode = autoGuest.split(':')[1] || '';
+  const guestStorages = backupStorages.filter((s) => s.node === guestNode);
+  const defaultStorage = guestStorages.find((s) => s.storage === 'local')?.storage || guestStorages[0]?.storage || '';
   const [autoStorage, setAutoStorage] = useState(defaultStorage);
   const [autoMode, setAutoMode] = useState('snapshot');
   const [autoTime, setAutoTime] = useState('02:00');
@@ -146,7 +160,7 @@ export function AutomationTab({
   useEffect(() => {
     // A choice that is gone must be replaced too: the dropdown would show the first guest while the form still sent the old one.
     if (!guests.some((g) => guestKey(g) === autoGuest)) setAutoGuest(defaultGuestKey);
-    if (!backupStorages.some((s) => s.storage === autoStorage)) setAutoStorage(defaultStorage);
+    if (!guestStorages.some((s) => s.storage === autoStorage)) setAutoStorage(defaultStorage);
   }, [guests, storages, autoGuest, autoStorage]);
 
   function toggleDay(day: number) {
@@ -300,7 +314,9 @@ export function AutomationTab({
           description={
             zone
               ? `Schedules run in ${zone} time, where it is ${zoneClock} now${zoneClock === deviceClock ? '' : ` (this device: ${deviceClock})`}. ${
-                  zone === timezone ? 'Set by TZ in the NEXUS .env file.' : `TZ in the NEXUS .env file is "${timezone}", which is not a valid timezone.`
+                  !timezone || zone === timezone
+                    ? 'Set by TZ in the NEXUS .env file.'
+                    : `TZ in the NEXUS .env file is "${timezone}", ${namedClock ? 'but the server does not follow it. Check its spelling and capital letters.' : 'which is not a valid timezone.'}`
                 }`
               : 'Schedules follow TZ in the NEXUS .env file, which may differ from this device.'
           }
@@ -348,9 +364,10 @@ export function AutomationTab({
             </Field>
             <Field label="Storage">
               <select className="nexus-input" value={autoStorage} onChange={(e) => setAutoStorage(e.target.value)} required>
-                {backupStorages.map((s) => (
+                {guestStorages.map((s) => (
                   <option key={s.storage} value={s.storage}>{s.storage}</option>
                 ))}
+                {!guestStorages.length && guestNode && <option value="">{`No backup storage visible on ${guestNode}`}</option>}
               </select>
             </Field>
             <Field label={`Time (${zone || 'NEXUS server'})`}>

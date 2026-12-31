@@ -127,10 +127,11 @@ export function SettingsView({
     setImporting(true);
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text);
+      // An export also holds the alerts and the history. They cannot be imported and only make the request too large.
+      const { bookmarks, backupPolicies, maintenanceWindows } = JSON.parse(text);
       const res = await api<any>('/api/import-state', {
         method: 'POST',
-        body: JSON.stringify(parsed),
+        body: JSON.stringify({ bookmarks, backupPolicies, maintenanceWindows }),
       });
       const s = res?.summary || {};
       const parts = [s.bookmarks, s.backupPolicies, s.maintenanceWindows];
