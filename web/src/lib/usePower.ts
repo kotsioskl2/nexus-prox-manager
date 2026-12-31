@@ -31,7 +31,8 @@ export function usePowerConfig() {
       const res = await api<{ source?: TariffSource; tariff?: EacTariff | null }>(`/api/power/eac-rate${force ? '?refresh=1' : ''}`);
       const tariff = res?.tariff;
       if (!tariff) throw new Error('No EAC tariff data available.');
-      setCfg((prev) => applyTariff(prev, tariff));
+      // A slow automatic check must not overwrite rates typed in the meantime.
+      setCfg((prev) => (force || prev.autoSyncEac ? applyTariff(prev, tariff) : prev));
       setSourceUrl(tariff.sourceUrl || '');
       return { source: res.source || 'bundled', tariff };
     } finally {

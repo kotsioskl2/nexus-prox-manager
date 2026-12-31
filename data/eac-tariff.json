@@ -7,7 +7,7 @@
   "energyEur": 0.1789,
   "networkEur": 0.0393,
   "fuelAdjEur": 0.0963,
-  "psoEur": 0.0005,
+  "psoEur": 0.00051,
   "resLevyEur": 0.005,
   "vatPct": 5,
   "fixedSupplyBiMonthly": 8.0,
