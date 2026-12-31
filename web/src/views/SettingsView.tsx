@@ -1,20 +1,36 @@
 import React, { useState } from 'react';
-import { CheckCircle2, ExternalLink, RefreshCw, ShieldCheck, Stethoscope } from 'lucide-react';
+import {
+  CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  KeyRound,
+  RefreshCw,
+  ShieldCheck,
+  Stethoscope,
+} from 'lucide-react';
 import { api } from '../lib/api';
 import { Badge, Button, Card, CardHeader } from '../components/ui';
 import type { DiagnosticsResponse, StatusResponse } from '../types';
 
+const RESET_PW_CMD = `read -r -s -p "New NEXUS password (12+ chars): " P && echo && test "\${#P}" -ge 12 && H="$(printf '%s' "$P" | pct exec 101 -- docker exec -i nexus-server-manager node --input-type=module -e "import { randomBytes, scryptSync } from 'node:crypto'; let p=''; process.stdin.setEncoding('utf8'); process.stdin.on('data',c=>p+=c); process.stdin.on('end',()=>{const s=randomBytes(16); console.log(s.toString('hex')+':'+scryptSync(p,s,64).toString('hex'))})")" && unset P && pct exec 101 -- bash -euo pipefail -c "cd /opt/nexus; grep -v '^APP_PASSWORD_HASH=' .env > .env.tmp; printf 'APP_PASSWORD_HASH=%s\\n' '$H' >> .env.tmp; mv .env.tmp .env; chmod 600 .env; docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d --force-recreate nexus" && unset H && echo "DONE"`;
+
 export function SettingsView({
   status,
+  refreshIntervalMs,
+  onChangeRefreshInterval,
   toast,
 }: {
   status: StatusResponse | null;
+  refreshIntervalMs: number;
+  onChangeRefreshInterval: (ms: number) => void;
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }) {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState('');
   const [diagLoading, setDiagLoading] = useState(false);
   const [diag, setDiag] = useState<DiagnosticsResponse | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   async function testConn() {
     setTesting(true);
@@ -47,6 +63,32 @@ export function SettingsView({
     }
   }
 
+  async function exportState() {
+    setExporting(true);
+    try {
+      const res = await fetch('/api/export-state', { credentials: 'same-origin' });
+      if (!res.ok) throw new Error(`Export failed (${res.status}).`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `nexus-state-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('Exported schedules, bookmarks, alerts, and audit log (no secrets).');
+    } catch (err: any) {
+      toast(err.message, 'error');
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function copyResetCmd() {
+    navigator.clipboard?.writeText(RESET_PW_CMD)
+      .then(() => toast('Password reset command copied — run it in Proxmox host shell.'))
+      .catch(() => toast('Could not copy automatically — select the command below.', 'info'));
+  }
+
   return (
     <div className="space-y-6 animate-in">
       <div>
@@ -57,7 +99,7 @@ export function SettingsView({
           Settings<span className="text-cyan-400">.</span>
         </h1>
         <p className="text-sm text-[var(--text-muted)] mt-1">
-          Connection status, read-only diagnostics, and security posture.
+          Connection status, refresh speed, data backup, diagnostics, and security posture.
         </p>
       </div>
 
@@ -78,7 +120,7 @@ export function SettingsView({
               ['Proxmox Host', status?.host || '—'],
               ['Docker Integration', status?.dockerConfigured ? 'Enabled' : 'Disabled'],
               ['Backup Server (PBS)', status?.pbsConfigured ? 'Configured' : 'Not configured'],
-              ['Webhook Alerts', status?.webhookConfigured ? 'Configured' : 'Not configured'],
+              ['Alert Webhook', status?.webhookConfigured ? `Configured (${status.webhookFormat || 'auto'})` : 'Not configured'],
               ['Snapshot Rollback', status?.snapshotRollbackEnabled ? 'Enabled' : 'Disabled'],
             ].map(([k, v]) => (
               <div key={String(k)} className="flex items-center justify-between py-2.5 gap-3">
@@ -120,6 +162,63 @@ export function SettingsView({
           >
             Open setup guide <ExternalLink className="w-3.5 h-3.5" />
           </a>
+        </Card>
+
+        <Card>
+          <CardHeader
+            eyebrow="Preferences"
+            title="Live auto-refresh & data export"
+            description="Export downloads schedules, bookmarks, alerts, and audit logs (zero secrets)."
+          />
+          <div className="space-y-4">
+            <div>
+              <div className="text-xs font-medium text-[var(--text-muted)] mb-2">Refresh interval</div>
+              <div className="grid grid-cols-4 gap-2">
+                {[
+                  { ms: 5000, label: '5s' },
+                  { ms: 15000, label: '15s' },
+                  { ms: 30000, label: '30s' },
+                  { ms: 0, label: 'Paused' },
+                ].map((opt) => (
+                  <button
+                    key={opt.ms}
+                    type="button"
+                    onClick={() => onChangeRefreshInterval(opt.ms)}
+                    className={`min-h-[38px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                      refreshIntervalMs === opt.ms
+                        ? 'bg-cyan-400 text-slate-950 border-cyan-300'
+                        : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <Button variant="secondary" className="w-full" onClick={exportState} disabled={exporting}>
+              <Download className="w-4 h-4" /> {exporting ? 'Exporting…' : 'Export NEXUS data backup (.json)'}
+            </Button>
+          </div>
+        </Card>
+
+        <Card>
+          <CardHeader
+            eyebrow="Account"
+            title="Change NEXUS password"
+            description="Because NEXUS runs read-only and never mounts .env writable, change passwords from your Proxmox host shell."
+            action={
+              <Button size="sm" variant="secondary" onClick={copyResetCmd}>
+                <Copy className="w-3.5 h-3.5" /> Copy
+              </Button>
+            }
+          />
+          <pre className="p-3 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-[11px] font-mono text-cyan-200 overflow-x-auto whitespace-pre-wrap break-all">
+            {RESET_PW_CMD}
+          </pre>
+          <div className="flex items-center gap-2 text-[11px] text-[var(--text-soft)] mt-2.5">
+            <KeyRound className="w-3.5 h-3.5 shrink-0" />
+            Prompts silently (`read -s`) so the password never appears in shell history or logs.
+          </div>
         </Card>
       </div>
 

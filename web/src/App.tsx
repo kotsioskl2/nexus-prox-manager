@@ -14,6 +14,7 @@ import { AppsView } from './views/AppsView';
 import { SettingsView } from './views/SettingsView';
 import type {
   AutomationResponse,
+  Bookmark,
   ConfirmOptions,
   DockerContainer,
   HealthResponse,
@@ -49,9 +50,20 @@ export default function App() {
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [automation, setAutomation] = useState<AutomationResponse | null>(null);
   const [dockerContainers, setDockerContainers] = useState<DockerContainer[]>([]);
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [dockerCount, setDockerCount] = useState<number | null>(null);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshIntervalMs, setRefreshIntervalMs] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('nexus_refresh_ms'));
+      return [0, 5000, 15000, 30000].includes(saved) && localStorage.getItem('nexus_refresh_ms') !== null
+        ? saved
+        : 15000;
+    } catch {
+      return 15000;
+    }
+  });
 
   const [view, setView] = useState<ViewId>(initialView);
   const [opsTab, setOpsTab] = useState<OpsTab>('backups');
@@ -118,6 +130,25 @@ export default function App() {
     }
   }, []);
 
+  const loadBookmarks = useCallback(async () => {
+    try {
+      const res = await api<{ bookmarks: Bookmark[] }>('/api/bookmarks');
+      setBookmarks(Array.isArray(res?.bookmarks) ? res.bookmarks : []);
+    } catch {
+      // optional
+    }
+  }, []);
+
+  const changeRefreshInterval = useCallback((ms: number) => {
+    setRefreshIntervalMs(ms);
+    try {
+      localStorage.setItem('nexus_refresh_ms', String(ms));
+    } catch {
+      // ignore
+    }
+    toast(ms === 0 ? 'Auto-refresh paused.' : `Auto-refresh set to ${ms / 1000}s.`, 'info');
+  }, [toast]);
+
   const refreshData = useCallback(async (quiet = false) => {
     setRefreshing(true);
     try {
@@ -140,6 +171,7 @@ export default function App() {
       setAuthNeeded(false);
       await refreshData(true);
       loadAutomation();
+      loadBookmarks();
       if (st.dockerConfigured) {
         api<any>('/api/docker/containers')
           .then((r) => {
@@ -154,19 +186,19 @@ export default function App() {
     } finally {
       setBooted(true);
     }
-  }, [refreshData, loadAutomation]);
+  }, [refreshData, loadAutomation, loadBookmarks]);
 
   useEffect(() => {
     boot();
   }, [boot]);
 
   useEffect(() => {
-    if (authNeeded || !status) return;
+    if (authNeeded || !status || refreshIntervalMs <= 0) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') refreshData(true);
-    }, 15000);
+    }, refreshIntervalMs);
     return () => window.clearInterval(timer);
-  }, [authNeeded, status, refreshData]);
+  }, [authNeeded, status, refreshData, refreshIntervalMs]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -253,6 +285,8 @@ export default function App() {
         guestCount={guestCount}
         dockerCount={dockerCount}
         refreshing={refreshing}
+        refreshIntervalMs={refreshIntervalMs}
+        onChangeRefreshInterval={changeRefreshInterval}
         onRefresh={() => {
           refreshData(false);
           loadAutomation();
@@ -305,8 +339,23 @@ export default function App() {
             confirm={confirm}
           />
         )}
-        {view === 'services' && <AppsView status={status} />}
-        {view === 'settings' && <SettingsView status={status} toast={toast} />}
+        {view === 'services' && (
+          <AppsView
+            status={status}
+            bookmarks={bookmarks}
+            onReloadBookmarks={loadBookmarks}
+            toast={toast}
+            confirm={confirm}
+          />
+        )}
+        {view === 'settings' && (
+          <SettingsView
+            status={status}
+            refreshIntervalMs={refreshIntervalMs}
+            onChangeRefreshInterval={changeRefreshInterval}
+            toast={toast}
+          />
+        )}
       </AppShell>
 
       <CommandPalette
@@ -314,6 +363,7 @@ export default function App() {
         onClose={() => setPaletteOpen(false)}
         resources={overview?.resources || []}
         dockerContainers={dockerContainers}
+        bookmarks={bookmarks}
         onNavigate={navigate}
         onOpenGuest={openGuest}
         onOpenOps={openOps}

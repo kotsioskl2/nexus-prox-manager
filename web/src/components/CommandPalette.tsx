@@ -15,7 +15,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { cn } from '../lib/format';
-import type { DockerContainer, OpsTab, ProxmoxResource, ViewId } from '../types';
+import type { Bookmark, DockerContainer, OpsTab, ProxmoxResource, ViewId } from '../types';
 
 interface PaletteItem {
   id: string;
@@ -31,6 +31,7 @@ export function CommandPalette({
   onClose,
   resources,
   dockerContainers,
+  bookmarks,
   onNavigate,
   onOpenGuest,
   onOpenOps,
@@ -40,6 +41,7 @@ export function CommandPalette({
   onClose: () => void;
   resources: ProxmoxResource[];
   dockerContainers: DockerContainer[];
+  bookmarks: Bookmark[];
   onNavigate: (view: ViewId) => void;
   onOpenGuest: (guest: ProxmoxResource) => void;
   onOpenOps: (tab: OpsTab) => void;
@@ -88,7 +90,15 @@ export function CommandPalette({
       icon: <Box className="w-4 h-4" />,
       run: () => onNavigate('docker'),
     }));
-    const all = [...base, ...guests, ...containers];
+    const links: PaletteItem[] = bookmarks.map((b) => ({
+      id: `b-${b.id}`,
+      group: 'Apps',
+      label: b.name,
+      hint: b.category,
+      icon: <Grid2x2 className="w-4 h-4" />,
+      run: () => window.open(b.url, '_blank', 'noopener,noreferrer'),
+    }));
+    const all = [...base, ...guests, ...containers, ...links];
     const q = query.trim().toLowerCase();
     if (!q) return all;
     return all.filter(
@@ -97,7 +107,7 @@ export function CommandPalette({
         (item.hint || '').toLowerCase().includes(q) ||
         item.group.toLowerCase().includes(q)
     );
-  }, [query, resources, dockerContainers, onNavigate, onOpenGuest, onOpenOps, onRefresh]);
+  }, [query, resources, dockerContainers, bookmarks, onNavigate, onOpenGuest, onOpenOps, onRefresh]);
 
   useEffect(() => {
     setIndex(0);

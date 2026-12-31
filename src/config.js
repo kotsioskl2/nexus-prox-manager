@@ -14,6 +14,8 @@ const dockerSocketPath = (process.env.DOCKER_SOCKET_PATH || '').trim();
 const composeProjectsRoot = (process.env.COMPOSE_PROJECTS_ROOT || '').trim();
 const dockerComposePath = (process.env.DOCKER_CLI_PATH || '/usr/bin/docker').trim();
 const webhookUrl = (process.env.NEXUS_WEBHOOK_URL || '').trim();
+const webhookFormat = (process.env.NEXUS_WEBHOOK_FORMAT || 'auto').trim().toLowerCase();
+const telegramChatId = (process.env.NEXUS_TELEGRAM_CHAT_ID || '').trim();
 
 export const config = {
   mode,
@@ -36,6 +38,8 @@ export const config = {
   composeProjectsRoot,
   dockerComposePath,
   webhookUrl,
+  webhookFormat,
+  telegramChatId,
   alertCpuThreshold: Number(process.env.ALERT_CPU_THRESHOLD || 90),
   alertMemoryThreshold: Number(process.env.ALERT_MEMORY_THRESHOLD || 90),
   alertStorageThreshold: Number(process.env.ALERT_STORAGE_THRESHOLD || 90),
@@ -64,6 +68,12 @@ export function validateConfig() {
     let target;
     try { target = new URL(config.webhookUrl); } catch { throw new Error('NEXUS_WEBHOOK_URL must be a valid HTTPS URL.'); }
     if (target.protocol !== 'https:' || target.username || target.password) throw new Error('NEXUS_WEBHOOK_URL must use HTTPS and must not contain embedded credentials.');
+  }
+  if (!['auto', 'generic', 'discord', 'ntfy', 'telegram'].includes(config.webhookFormat)) {
+    throw new Error('NEXUS_WEBHOOK_FORMAT must be one of: auto, generic, discord, ntfy, telegram.');
+  }
+  if (config.webhookFormat === 'telegram' && config.webhookUrl && !config.telegramChatId) {
+    throw new Error('NEXUS_TELEGRAM_CHAT_ID is required when NEXUS_WEBHOOK_FORMAT=telegram.');
   }
   for (const [name, value] of [['ALERT_CPU_THRESHOLD', config.alertCpuThreshold], ['ALERT_MEMORY_THRESHOLD', config.alertMemoryThreshold], ['ALERT_STORAGE_THRESHOLD', config.alertStorageThreshold]]) {
     if (!Number.isFinite(value) || value < 1 || value > 100) throw new Error(`${name} must be between 1 and 100.`);

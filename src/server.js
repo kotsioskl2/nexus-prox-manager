@@ -14,7 +14,8 @@ import { getDockerStatus, listDockerContainers, getDockerContainerDetails, perfo
 import { listComposeProjects, inspectComposeProject, runComposeProject, listComposeUpdateHistory } from './compose.js';
 import { planBackupRetention, buildRestorePreflight } from './backup-lifecycle.js';
 import { proxyGuestTerminal, proxyGuestVnc } from './console-proxy.js';
-import { listBackupPolicies, createBackupPolicy, updateBackupPolicy, deleteBackupPolicy, listMaintenanceWindows, createMaintenanceWindow, updateMaintenanceWindow, deleteMaintenanceWindow, runDueMaintenanceReminders, listMetrics, recordMetric, runDueBackupPolicies, evaluateThresholdAlerts, sendWebhook, listAlerts, acknowledgeAlert } from './automation.js';
+import { listBackupPolicies, createBackupPolicy, updateBackupPolicy, deleteBackupPolicy, listMaintenanceWindows, createMaintenanceWindow, updateMaintenanceWindow, deleteMaintenanceWindow, runDueMaintenanceReminders, listMetrics, recordMetric, runDueBackupPolicies, evaluateThresholdAlerts, sendWebhook, detectWebhookFormat, listAlerts, acknowledgeAlert } from './automation.js';
+import { listBookmarks, createBookmark, updateBookmark, deleteBookmark } from './bookmarks.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '../public');
@@ -155,6 +156,7 @@ const server = http.createServer(async (req, res) => {
         composeConfigured: config.demo || Boolean(config.dockerSocketPath && config.composeProjectsRoot),
         snapshotRollbackEnabled: config.demo || config.allowSnapshotRollback,
         webhookConfigured: Boolean(config.webhookUrl),
+        webhookFormat: config.webhookUrl ? detectWebhookFormat(config.webhookUrl, config.webhookFormat) : config.webhookFormat,
         alertCpuThreshold: config.alertCpuThreshold,
         alertMemoryThreshold: config.alertMemoryThreshold,
       });
@@ -342,8 +344,52 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { events: getAudit(Number(url.searchParams.get('limit') || 100)) });
     }
 
+    if (pathname === '/api/export-state' && req.method === 'GET') {
+      const payload = {
+        app: 'NEXUS Server Manager',
+        version: appVersion,
+        exportedAt: new Date().toISOString(),
+        backupPolicies: listBackupPolicies(),
+        maintenanceWindows: listMaintenanceWindows(),
+        bookmarks: listBookmarks(),
+        alerts: listAlerts(100),
+        audit: getAudit(200),
+      };
+      return sendJson(res, 200, payload, {
+        'Content-Disposition': `attachment; filename="nexus-state-${new Date().toISOString().slice(0, 10)}.json"`,
+      });
+    }
+
+    if (pathname === '/api/bookmarks' && req.method === 'GET') {
+      return sendJson(res, 200, { bookmarks: listBookmarks() });
+    }
+    if (pathname === '/api/bookmarks' && req.method === 'POST') {
+      try {
+        const body = await readJson(req);
+        const bookmark = createBookmark(body);
+        recordAudit({ action: 'bookmark.create', target: bookmark.name, outcome: 'accepted', detail: bookmark.category });
+        return sendJson(res, 201, { bookmark });
+      } catch (error) { return sendJson(res, 400, { error: error.message }); }
+    }
+    const bookmarkMatch = pathname.match(/^\/api\/bookmarks\/([a-f0-9-]{36})$/);
+    if (bookmarkMatch && req.method === 'PATCH') {
+      try {
+        const body = await readJson(req);
+        const bookmark = updateBookmark(bookmarkMatch[1], body);
+        recordAudit({ action: 'bookmark.update', target: bookmark.name, outcome: 'accepted' });
+        return sendJson(res, 200, { bookmark });
+      } catch (error) { return sendJson(res, 400, { error: error.message }); }
+    }
+    if (bookmarkMatch && req.method === 'DELETE') {
+      try {
+        deleteBookmark(bookmarkMatch[1]);
+        recordAudit({ action: 'bookmark.delete', target: bookmarkMatch[1], outcome: 'accepted' });
+        return sendJson(res, 200, { deleted: true });
+      } catch (error) { return sendJson(res, 404, { error: error.message }); }
+    }
+
     if (pathname === '/api/automation' && req.method === 'GET') {
-      return sendJson(res, 200, { policies: listBackupPolicies(), maintenanceWindows: listMaintenanceWindows(), alerts: listAlerts(Number(url.searchParams.get('alertLimit') || 100)), webhookConfigured: Boolean(config.webhookUrl), metrics: listMetrics({ hours: Number(url.searchParams.get('hours') || 24), limit: 500 }) });
+      return sendJson(res, 200, { policies: listBackupPolicies(), maintenanceWindows: listMaintenanceWindows(), alerts: listAlerts(Number(url.searchParams.get('alertLimit') || 100)), webhookConfigured: Boolean(config.webhookUrl), webhookFormat: config.webhookUrl ? detectWebhookFormat(config.webhookUrl, config.webhookFormat) : config.webhookFormat, metrics: listMetrics({ hours: Number(url.searchParams.get('hours') || 24), limit: 500 }) });
     }
 
     if (pathname === '/api/automation/maintenance-windows' && req.method === 'GET') {
@@ -412,9 +458,9 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/automation/webhook-test' && req.method === 'POST') {
       if (!config.webhookUrl) return sendJson(res, 409, { error: 'NEXUS_WEBHOOK_URL is not configured.' });
       try {
-        await sendWebhook(config.webhookUrl, { type: 'nexus-test', at: new Date().toISOString(), message: 'NEXUS notification test.' });
-        recordAudit({ action: 'automation.webhook-test', outcome: 'sent' });
-        return sendJson(res, 200, { sent: true });
+        const result = await sendWebhook(config.webhookUrl, { type: 'webhook-test', at: new Date().toISOString(), message: 'NEXUS notification test.' }, fetch, { format: config.webhookFormat, telegramChatId: config.telegramChatId });
+        recordAudit({ action: 'automation.webhook-test', outcome: 'sent', detail: `format=${result.format}` });
+        return sendJson(res, 200, { sent: true, format: result.format });
       } catch (error) { return sendJson(res, 502, { error: error.message }); }
     }
 

@@ -214,13 +214,101 @@ export function acknowledgeAlert(id, at = new Date().toISOString()) {
   writeAlertHistory(alerts);
   return alerts[index];
 }
-export async function sendWebhook(url, event, fetchImpl = fetch) {
+export function detectWebhookFormat(url, configuredFormat = 'auto') {
+  const explicit = String(configuredFormat || 'auto').toLowerCase();
+  if (explicit !== 'auto') return explicit;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host === 'discord.com' || host.endsWith('.discord.com') || host === 'discordapp.com') return 'discord';
+    if (host === 'ntfy.sh' || host.startsWith('ntfy.')) return 'ntfy';
+    if (host === 'api.telegram.org') return 'telegram';
+  } catch { /* fallback */ }
+  return 'generic';
+}
+
+function escapeHtmlBasic(value) {
+  return String(value ?? '').replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
+}
+
+export function formatWebhookMessage(event = {}) {
+  const type = String(event.type || 'notification');
+  const titleMap = {
+    'threshold-exceeded': `NEXUS Alert: ${String(event.metric || '').toUpperCase()} threshold exceeded`,
+    'threshold-resolved': `NEXUS Resolved: ${String(event.metric || '').toUpperCase()} back to normal`,
+    'scheduled-backup-accepted': `NEXUS Backup started: ${event.policy || `Guest ${event.vmid || ''}`}`,
+    'scheduled-backup-failed': `NEXUS Backup failed: ${event.policy || `Guest ${event.vmid || ''}`}`,
+    'maintenance-reminder': `NEXUS Maintenance reminder: ${event.label || event.node || ''}`,
+    'webhook-test': 'NEXUS Test Notification',
+  };
+  const title = titleMap[type] || `NEXUS Notification (${type})`;
+  const lines = [];
+  if (event.node) lines.push(`Node: ${event.node}`);
+  if (event.target) lines.push(`Target: ${event.target}`);
+  if (event.vmid !== undefined) lines.push(`Guest ID: ${event.vmid}`);
+  if (event.storage) lines.push(`Storage: ${event.storage}`);
+  if (event.value !== undefined && event.threshold !== undefined) lines.push(`Value: ${event.value}% (threshold ${event.threshold}%)`);
+  if (event.severity) lines.push(`Severity: ${String(event.severity).toUpperCase()}`);
+  if (event.error) lines.push(`Error: ${event.error}`);
+  if (event.message) lines.push(String(event.message));
+  const body = lines.length ? lines.join('\n') : JSON.stringify(event);
+  return { title, body, isError: type.includes('exceeded') || type.includes('failed'), isResolved: type.includes('resolved') };
+}
+
+export function buildWebhookRequest(url, event, { format = 'auto', telegramChatId = '' } = {}) {
+  const resolved = detectWebhookFormat(url, format);
+  const { title, body, isError, isResolved } = formatWebhookMessage(event);
+  if (resolved === 'discord') {
+    const color = isError ? 0xf43f5e : isResolved ? 0x10b981 : 0x22d3ee;
+    return {
+      format: 'discord',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: 'NEXUS',
+        embeds: [{ title, description: body, color, timestamp: event.at || new Date().toISOString() }],
+      }),
+    };
+  }
+  if (resolved === 'ntfy') {
+    return {
+      format: 'ntfy',
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        Title: title,
+        Priority: isError ? 'high' : 'default',
+        Tags: isError ? 'warning' : isResolved ? 'white_check_mark' : 'bell',
+      },
+      body,
+    };
+  }
+  if (resolved === 'telegram') {
+    return {
+      format: 'telegram',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: telegramChatId,
+        parse_mode: 'HTML',
+        text: `<b>${escapeHtmlBasic(title)}</b>\n${escapeHtmlBasic(body)}`,
+      }),
+    };
+  }
+  return {
+    format: 'generic',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'NEXUS', ...event }),
+  };
+}
+
+export async function sendWebhook(url, event, fetchImpl = fetch, options = {}) {
   if (!url) return { sent: false, reason: 'Webhook URL is not configured.' };
   let parsed; try { parsed = new URL(url); } catch { throw new Error('Webhook URL is invalid.'); }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new Error('Webhook URL must use HTTPS and must not contain embedded credentials.');
-  const response = await fetchImpl(parsed, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: 'NEXUS', ...event }), signal: AbortSignal.timeout(5000) });
+  const req = buildWebhookRequest(url, event, {
+    format: options.format || process.env.NEXUS_WEBHOOK_FORMAT || 'auto',
+    telegramChatId: options.telegramChatId || process.env.NEXUS_TELEGRAM_CHAT_ID || '',
+  });
+  const response = await fetchImpl(parsed, { method: 'POST', headers: req.headers, body: req.body, signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw new Error(`Webhook returned HTTP ${response.status}.`);
-  return { sent: true };
+  return { sent: true, format: req.format };
 }
 export async function evaluateThresholdAlerts({ node, cpu, memoryPercent, cpuThreshold = 90, memoryThreshold = 90, storageMetrics = [], storageThreshold = 90, webhookUrl = '', send = sendWebhook }) {
   const state = readAlertState(); const events = [];

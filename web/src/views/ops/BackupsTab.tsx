@@ -1,0 +1,371 @@
+import React, { useEffect, useState } from 'react';
+import { Archive, Camera, CheckCircle2, HardDrive, ShieldAlert } from 'lucide-react';
+import { api } from '../../lib/api';
+import { formatBytes, formatDateTime } from '../../lib/format';
+import { Badge, Button, Card, CardHeader, EmptyState, Field } from '../../components/ui';
+import type { ConfirmOptions, ProxmoxResource } from '../../types';
+
+export function BackupsTab({
+  guests,
+  storages,
+  primaryNode,
+  onRefresh,
+  toast,
+  confirm,
+}: {
+  guests: ProxmoxResource[];
+  storages: ProxmoxResource[];
+  primaryNode: string;
+  onRefresh: () => void;
+  toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+  confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
+}) {
+  const defaultGuestKey = guests[0] ? `${guests[0].type}:${guests[0].node}:${guests[0].vmid}` : '';
+  const defaultStorage = storages.find((s) => s.storage === 'local')?.storage || storages[0]?.storage || '';
+
+  const [snapGuest, setSnapGuest] = useState(defaultGuestKey);
+  const [snapName, setSnapName] = useState('');
+  const [snapDesc, setSnapDesc] = useState('');
+
+  const [bkGuest, setBkGuest] = useState(defaultGuestKey);
+  const [bkStorage, setBkStorage] = useState(defaultStorage);
+  const [bkMode, setBkMode] = useState('snapshot');
+  const [preflightText, setPreflightText] = useState('');
+
+  const [backupStorage, setBackupStorage] = useState(defaultStorage);
+  const [backups, setBackups] = useState<any[]>([]);
+  const [resArchive, setResArchive] = useState('');
+  const [resType, setResType] = useState<'qemu' | 'lxc'>('qemu');
+  const [resNewId, setResNewId] = useState('');
+  const [resTargetStorage, setResTargetStorage] = useState('');
+  const [restoreCheck, setRestoreCheck] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [keepLast, setKeepLast] = useState('3');
+  const [maxAgeDays, setMaxAgeDays] = useState('30');
+  const [retention, setRetention] = useState<any>(null);
+
+  useEffect(() => {
+    if (!snapGuest && defaultGuestKey) setSnapGuest(defaultGuestKey);
+    if (!bkGuest && defaultGuestKey) setBkGuest(defaultGuestKey);
+    if (!bkStorage && defaultStorage) setBkStorage(defaultStorage);
+    if (!backupStorage && defaultStorage) setBackupStorage(defaultStorage);
+  }, [defaultGuestKey, defaultStorage]);
+
+  useEffect(() => {
+    if (!primaryNode || !backupStorage) return;
+    api<any>(`/api/nodes/${encodeURIComponent(primaryNode)}/backups?storage=${encodeURIComponent(backupStorage)}`)
+      .then((r) => setBackups(r.backups || r.archives || []))
+      .catch(() => setBackups([]));
+    loadRetention(backupStorage, keepLast, maxAgeDays);
+  }, [primaryNode, backupStorage]);
+
+  function loadRetention(st = backupStorage, keep = keepLast, age = maxAgeDays) {
+    if (!primaryNode || !st) return;
+    api<any>(
+      `/api/nodes/${encodeURIComponent(primaryNode)}/backup-retention?storage=${encodeURIComponent(st)}&keepLast=${keep}&maxAgeDays=${age}`
+    )
+      .then(setRetention)
+      .catch(() => setRetention(null));
+  }
+
+  function parseGuest(key: string) {
+    const [type, node, vmid] = key.split(':');
+    return { type: type as 'qemu' | 'lxc', node, vmid: Number(vmid) };
+  }
+
+  async function submitSnapshot(e: React.FormEvent) {
+    e.preventDefault();
+    const g = parseGuest(snapGuest);
+    try {
+      await api(`/api/resources/${encodeURIComponent(g.node)}/${g.type}/${g.vmid}/snapshots`, {
+        method: 'POST',
+        body: JSON.stringify({ name: snapName.trim(), description: snapDesc.trim() }),
+      });
+      toast('Snapshot task accepted by Proxmox.');
+      setSnapName('');
+      setSnapDesc('');
+    } catch (err: any) {
+      toast(err.message, 'error');
+    }
+  }
+
+  async function checkBackupPreflight() {
+    const g = parseGuest(bkGuest);
+    try {
+      const res = await api<any>(
+        `/api/nodes/${encodeURIComponent(g.node)}/backup-preflight?type=${g.type}&vmid=${g.vmid}&storage=${encodeURIComponent(bkStorage)}`
+      );
+      setPreflightText(
+        `Free: ${formatBytes(res.freeBytes || res.availableBytes)} · Est: ${formatBytes(res.estimatedBytes || res.referenceBytes)} (${res.status || 'advisory'})`
+      );
+    } catch (err: any) {
+      setPreflightText(err.message);
+    }
+  }
+
+  async function submitBackup(e: React.FormEvent) {
+    e.preventDefault();
+    const g = parseGuest(bkGuest);
+    const ok = await confirm({
+      title: `Back up guest ${g.vmid}?`,
+      message: `Destination: ${bkStorage} · Mode: ${bkMode}${bkMode === 'stop' ? '\nWarning: stop mode powers off the guest.' : ''}`,
+      confirmLabel: 'Start backup',
+      tone: bkMode === 'stop' ? 'danger' : 'primary',
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/nodes/${encodeURIComponent(g.node)}/backup`, {
+        method: 'POST',
+        body: JSON.stringify({ vmid: g.vmid, storage: bkStorage, mode: bkMode, compress: 'zstd' }),
+      });
+      toast('Backup task accepted by Proxmox.');
+    } catch (err: any) {
+      toast(err.message, 'error');
+    }
+  }
+
+  async function runRestorePreflight() {
+    if (!resArchive || !resNewId) {
+      toast('Choose an archive and enter a new guest ID first.', 'error');
+      return;
+    }
+    try {
+      const params = new URLSearchParams({
+        type: resType,
+        archive: resArchive,
+        newVmid: resNewId,
+        storage: resTargetStorage || backupStorage,
+      });
+      const res = await api<any>(`/api/nodes/${encodeURIComponent(primaryNode)}/restore-preflight?${params}`);
+      const ok = Boolean(res.ok ?? res.compatible ?? !res.errors?.length);
+      setRestoreCheck({
+        ok,
+        text: ok
+          ? `Compatible — archive verified in listing, ID ${resNewId} is unused, target storage accepts ${resType}.`
+          : (res.errors || [res.message || 'Check failed']).join(' · '),
+      });
+    } catch (err: any) {
+      setRestoreCheck({ ok: false, text: err.message });
+    }
+  }
+
+  async function submitRestore(e: React.FormEvent) {
+    e.preventDefault();
+    const newVmid = Number(resNewId);
+    const phrase = `RESTORE ${newVmid}`;
+    const res = await confirm({
+      title: `Restore into new guest ${newVmid}?`,
+      message: `Archive: ${resArchive}\nOverwriting existing guests is disabled.`,
+      confirmLabel: 'Restore guest',
+      tone: 'primary',
+      expectedText: phrase,
+    });
+    if (res !== phrase) return;
+    try {
+      await api(`/api/nodes/${encodeURIComponent(primaryNode)}/restore`, {
+        method: 'POST',
+        body: JSON.stringify({
+          type: resType,
+          archive: resArchive,
+          newVmid,
+          storage: resTargetStorage || backupStorage,
+          confirmation: phrase,
+        }),
+      });
+      toast(`Restore task accepted for guest ${newVmid}.`);
+      setResNewId('');
+      setRestoreCheck(null);
+      onRefresh();
+    } catch (err: any) {
+      toast(err.message, 'error');
+    }
+  }
+
+  const retentionItems: any[] = retention?.archives || retention?.items || [];
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Card>
+          <CardHeader eyebrow="Recovery Point" title="Create snapshot" description="Take a quick restore point before updating a VM or container." />
+          <form onSubmit={submitSnapshot} className="space-y-3">
+            <Field label="Guest">
+              <select className="nexus-input" value={snapGuest} onChange={(e) => setSnapGuest(e.target.value)} required>
+                {guests.map((g) => (
+                  <option key={g.id} value={`${g.type}:${g.node}:${g.vmid}`}>
+                    {g.name || `${g.type.toUpperCase()} ${g.vmid}`} ({g.vmid})
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Snapshot name">
+              <input className="nexus-input" placeholder="before-update" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,39}" value={snapName} onChange={(e) => setSnapName(e.target.value)} required />
+            </Field>
+            <Field label="Notes (optional)">
+              <input className="nexus-input" placeholder="What you are about to change" value={snapDesc} onChange={(e) => setSnapDesc(e.target.value)} />
+            </Field>
+            <Button type="submit" variant="primary" className="w-full">
+              <Camera className="w-4 h-4" /> Create snapshot
+            </Button>
+          </form>
+        </Card>
+
+        <Card>
+          <CardHeader eyebrow="Backup Job" title="Run manual backup" description="Creates a vzdump archive on your chosen Proxmox storage." />
+          <form onSubmit={submitBackup} className="space-y-3">
+            <Field label="Guest">
+              <select className="nexus-input" value={bkGuest} onChange={(e) => setBkGuest(e.target.value)} required>
+                {guests.map((g) => (
+                  <option key={g.id} value={`${g.type}:${g.node}:${g.vmid}`}>
+                    {g.name || `${g.type.toUpperCase()} ${g.vmid}`} ({g.vmid})
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Storage">
+                <select className="nexus-input" value={bkStorage} onChange={(e) => setBkStorage(e.target.value)} required>
+                  {storages.map((s) => (
+                    <option key={s.storage} value={s.storage}>{s.storage}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Mode">
+                <select className="nexus-input" value={bkMode} onChange={(e) => setBkMode(e.target.value)}>
+                  <option value="snapshot">Snapshot (live)</option>
+                  <option value="suspend">Suspend</option>
+                  <option value="stop">Stop guest</option>
+                </select>
+              </Field>
+            </div>
+            {preflightText && (
+              <div className="text-xs px-3 py-2 rounded-lg bg-cyan-400/10 border border-cyan-400/20 text-cyan-200">
+                {preflightText}
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-2.5">
+              <Button type="button" variant="secondary" onClick={checkBackupPreflight}>Check space</Button>
+              <Button type="submit" variant="primary"><HardDrive className="w-4 h-4" /> Start backup</Button>
+            </div>
+          </form>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader eyebrow="Disaster Recovery" title="Restore archive to a new guest ID" description="Run compatibility check first. NEXUS never overwrites an existing guest." />
+        <form onSubmit={submitRestore} className="space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+            <Field label="Backup storage">
+              <select className="nexus-input" value={backupStorage} onChange={(e) => setBackupStorage(e.target.value)}>
+                {storages.map((s) => (
+                  <option key={s.storage} value={s.storage}>{s.storage}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Archive" className="lg:col-span-2">
+              <select
+                className="nexus-input"
+                value={resArchive}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setResArchive(val);
+                  setRestoreCheck(null);
+                  if (val.includes('vzdump-lxc-')) setResType('lxc');
+                  else if (val.includes('vzdump-qemu-')) setResType('qemu');
+                }}
+                required
+              >
+                <option value="">Choose archive ({backups.length} found)</option>
+                {backups.map((b: any) => (
+                  <option key={b.volid || b.id} value={b.volid || b.id}>
+                    {b.name || b.volid} ({formatBytes(b.size)})
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="New VM / CT ID">
+              <input className="nexus-input tabular-nums" type="number" min={100} placeholder="e.g. 250" value={resNewId} onChange={(e) => { setResNewId(e.target.value); setRestoreCheck(null); }} required />
+            </Field>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+            <Field label="Target disk storage (optional)">
+              <select className="nexus-input" value={resTargetStorage} onChange={(e) => setResTargetStorage(e.target.value)}>
+                <option value="">Default / archive storage</option>
+                {storages.map((s) => (
+                  <option key={s.storage} value={s.storage}>{s.storage}</option>
+                ))}
+              </select>
+            </Field>
+            <Button type="button" variant="secondary" onClick={runRestorePreflight}>
+              Check compatibility
+            </Button>
+            <Button type="submit" variant="primary">Restore as new guest</Button>
+          </div>
+          {restoreCheck && (
+            <div className={`flex items-start gap-2 text-xs px-3 py-2.5 rounded-xl border ${restoreCheck.ok ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200' : 'bg-rose-500/10 border-rose-400/30 text-rose-200'}`}>
+              {restoreCheck.ok ? <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" /> : <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />}
+              <span>{restoreCheck.text}</span>
+            </div>
+          )}
+        </form>
+      </Card>
+
+      <Card>
+        <CardHeader
+          eyebrow="Archive Catalogue · Review Only"
+          title="Backup retention review"
+          description="Never deletes old backups automatically — flags candidates for manual review."
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <select className="nexus-input !min-h-[34px] !py-1 !text-xs w-auto" value={keepLast} onChange={(e) => { setKeepLast(e.target.value); loadRetention(backupStorage, e.target.value, maxAgeDays); }}>
+                {[1, 2, 3, 5, 7, 10].map((n) => <option key={n} value={n}>Keep newest {n}</option>)}
+              </select>
+              <select className="nexus-input !min-h-[34px] !py-1 !text-xs w-auto" value={maxAgeDays} onChange={(e) => { setMaxAgeDays(e.target.value); loadRetention(backupStorage, keepLast, e.target.value); }}>
+                {[7, 14, 30, 60, 90, 180].map((d) => <option key={d} value={d}>Keep &lt;{d}d</option>)}
+              </select>
+            </div>
+          }
+        />
+        {retention?.summary && (
+          <div className="flex flex-wrap gap-2 mb-3">
+            <Badge tone="slate">{retention.summary.total ?? retentionItems.length} archives</Badge>
+            <Badge tone="green">{retention.summary.keep ?? 0} protected</Badge>
+            <Badge tone="amber">{retention.summary.review ?? 0} review</Badge>
+          </div>
+        )}
+        {retentionItems.length ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[var(--border)] font-mono uppercase text-[var(--text-soft)]">
+                <tr>
+                  <th className="py-2 pr-4">Archive</th>
+                  <th className="py-2 px-3">Guest</th>
+                  <th className="py-2 px-3">Date</th>
+                  <th className="py-2 px-3">Size</th>
+                  <th className="py-2 pl-3 text-right">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border)]">
+                {retentionItems.slice(0, 30).map((a: any, i: number) => (
+                  <tr key={a.volid || i}>
+                    <td className="py-2.5 pr-4 font-mono text-[var(--text)] truncate max-w-[260px]">{a.filename || a.name || a.volid}</td>
+                    <td className="py-2.5 px-3 text-[var(--text-muted)]">{a.type?.toUpperCase()} {a.vmid}</td>
+                    <td className="py-2.5 px-3 text-[var(--text-soft)] whitespace-nowrap">{formatDateTime(a.createdAt || a.ctime)}</td>
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-[var(--text-muted)]">{formatBytes(a.size)}</td>
+                    <td className="py-2.5 pl-3 text-right">
+                      <Badge tone={a.recommendation === 'keep' ? 'green' : 'amber'}>
+                        {a.recommendation === 'keep' ? 'Keep' : 'Review'}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState icon={<Archive className="w-6 h-6" />} title="No backup archives found" description={`No vzdump archives detected on "${backupStorage}".`} />
+        )}
+      </Card>
+    </div>
+  );
+}

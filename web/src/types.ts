@@ -30,6 +30,7 @@ export interface StatusResponse {
   composeConfigured: boolean;
   snapshotRollbackEnabled: boolean;
   webhookConfigured: boolean;
+  webhookFormat?: string;
   alertCpuThreshold: number;
   alertMemoryThreshold: number;
 }
@@ -190,7 +191,19 @@ export interface AutomationResponse {
   alerts: ThresholdAlert[];
   metrics: { time: string; cpuPercent: number; memoryPercent: number }[];
   webhookConfigured: boolean;
+  webhookFormat?: string;
   thresholds?: { cpu?: number; memory?: number; storage?: number };
+}
+
+export interface Bookmark {
+  id: string;
+  name: string;
+  url: string;
+  description?: string;
+  category: 'Apps' | 'Media' | 'Network' | 'Storage' | 'Tools' | string;
+  icon: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface AuditEvent {

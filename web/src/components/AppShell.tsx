@@ -52,6 +52,8 @@ export function AppShell({
   guestCount,
   dockerCount,
   refreshing,
+  refreshIntervalMs,
+  onChangeRefreshInterval,
   onRefresh,
   onOpenPalette,
   onLogout,
@@ -68,6 +70,8 @@ export function AppShell({
   guestCount: number;
   dockerCount: number | null;
   refreshing: boolean;
+  refreshIntervalMs: number;
+  onChangeRefreshInterval: (ms: number) => void;
   onRefresh: () => void;
   onOpenPalette: () => void;
   onLogout: () => void;
@@ -241,6 +245,18 @@ export function AppShell({
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
+            <select
+              aria-label="Auto-refresh interval"
+              title="Auto-refresh interval"
+              value={String(refreshIntervalMs)}
+              onChange={(e) => onChangeRefreshInterval(Number(e.target.value))}
+              className="hidden md:block h-9 px-2.5 rounded-xl border border-[var(--border)] bg-[var(--panel)] text-[var(--text-muted)] text-xs font-mono cursor-pointer hover:border-cyan-400/35 focus:outline-none"
+            >
+              <option value="5000">5s</option>
+              <option value="15000">15s</option>
+              <option value="30000">30s</option>
+              <option value="0">Paused</option>
+            </select>
             <button
               type="button"
               onClick={onRefresh}
