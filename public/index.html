@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=2.14.1">
+  <link rel="stylesheet" href="/styles.css?v=2.14.2">
 </head>
 <body>
   <div class="app-shell">
@@ -60,6 +60,26 @@
           <div class="heading-actions"><span class="updated-label" id="updated-at">Waiting for data</span><button class="primary-button" data-view="compute"><span>＋</span> Manage resources</button></div>
         </div>
         <div class="demo-banner" id="demo-banner"><span class="demo-icon">✳</span><div><strong>Preview mode</strong><span>Sample homelab data is shown. Connect your Proxmox API token to enable live monitoring and controls.</span></div><button data-view="settings">Configure <span>→</span></button></div>
+
+        <div class="quick-actions" aria-label="Quick actions">
+          <button type="button" class="quick-action-btn" data-view="compute"><strong>Manage VMs &amp; LXCs</strong><small>Start, stop, create or open console</small></button>
+          <button type="button" class="quick-action-btn" data-jump-ops="backups"><strong>Snapshots &amp; Backups</strong><small>Protect or restore a guest</small></button>
+          <button type="button" class="quick-action-btn" data-jump-ops="automation"><strong>Auto Backup Schedule</strong><small>1-tap nightly or weekly presets</small></button>
+          <button type="button" class="quick-action-btn" data-view="docker"><strong>Docker Containers</strong><small>Logs, restarts &amp; stacks</small></button>
+        </div>
+
+        <details class="panel setup-guide-card" id="setup-guide-card" open>
+          <summary class="setup-guide-summary">
+            <div><div class="eyebrow">SIMPLE GUIDE</div><strong>Setup checklist</strong></div>
+            <span class="table-count" id="setup-guide-progress">Checking…</span>
+          </summary>
+          <div class="setup-guide-grid" id="setup-guide-grid">
+            <button type="button" class="guide-step" data-view="settings"><i class="guide-dot" id="guide-dot-pve"></i><div><strong>Proxmox connected</strong><small id="guide-text-pve">Checking connection…</small></div></button>
+            <button type="button" class="guide-step" data-view="compute"><i class="guide-dot" id="guide-dot-guests"></i><div><strong>VMs &amp; LXCs visible</strong><small id="guide-text-guests">Waiting for inventory…</small></div></button>
+            <button type="button" class="guide-step" data-view="docker"><i class="guide-dot" id="guide-dot-docker"></i><div><strong>Docker monitoring</strong><small id="guide-text-docker">Checking Docker…</small></div></button>
+            <button type="button" class="guide-step" data-jump-ops="automation"><i class="guide-dot" id="guide-dot-backup"></i><div><strong>Automatic backups</strong><small id="guide-text-backup">Optional — set a nightly schedule</small></div></button>
+          </div>
+        </details>
 
         <div class="metric-grid" id="metric-grid">
           <article class="metric-card"><div class="metric-top"><span>PROCESSOR</span><span class="metric-symbol">⌁</span></div><div class="metric-main"><strong id="cpu-value">—</strong><span>CPU usage</span></div><div class="meter"><i id="cpu-meter"></i></div><div class="metric-bottom"><span id="cpu-detail">—</span><span class="metric-trend" id="cpu-state">NODE</span></div></article>
@@ -140,14 +160,21 @@
         <div class="page-heading"><div><div class="eyebrow">CONTAINER OPERATIONS</div><h1>Docker<span class="heading-period">.</span></h1><p class="muted">Manage containers in your Docker LXC without entering the shell.</p></div><div class="heading-actions"><span class="updated-label" id="docker-updated">Not loaded</span><button class="outline-button" id="docker-refresh">↻ Refresh</button></div></div>
         <div class="docker-status-banner" id="docker-status-banner"><span class="demo-icon">◈</span><div><strong>Docker integration is optional</strong><span>Enable the dedicated Docker socket connection in the deployment override to manage containers here.</span></div></div>
         <div class="docker-summary-grid" id="docker-summary"><article class="panel docker-summary-card"><small>CONTAINERS</small><strong id="docker-total">—</strong><span>Discovered</span></article><article class="panel docker-summary-card"><small>RUNNING</small><strong id="docker-running">—</strong><span>Active workloads</span></article><article class="panel docker-summary-card"><small>STOPPED</small><strong id="docker-stopped">—</strong><span>Not running</span></article><article class="panel docker-summary-card"><small>COMPOSE PROJECTS</small><strong id="docker-projects">—</strong><span>Grouped by labels</span></article></div>
-        <div class="docker-tools-grid">
+        <div class="subtab-bar" role="tablist" aria-label="Docker sections">
+          <button type="button" role="tab" class="subtab active" data-docker-tab="containers" aria-selected="true">Containers</button>
+          <button type="button" role="tab" class="subtab" data-docker-tab="stacks" aria-selected="false">Stacks &amp; Images</button>
+          <button type="button" role="tab" class="subtab" data-docker-tab="updates" aria-selected="false">Updates &amp; Health</button>
+          <button type="button" role="tab" class="subtab" data-docker-tab="all" aria-selected="false">Show all</button>
+        </div>
+        <p class="tab-guide" id="docker-tab-guide">Start, stop, restart, inspect settings, or view recent logs for any container in CT 101.</p>
+        <div class="docker-tools-grid" data-docker-panel="stacks">
           <section class="panel docker-tools-panel"><div class="panel-heading"><div><div class="eyebrow">STACK CONTROL</div><h3>Compose projects</h3></div><span class="table-count" id="compose-project-count">—</span></div><div id="docker-compose-projects" class="ops-list"><div class="empty-state">Compose projects have not been loaded.</div></div><div class="compose-history-block"><div class="eyebrow">RECENT UPDATE HISTORY</div><div id="docker-compose-history" class="ops-list"><div class="empty-state">No Compose updates recorded.</div></div></div><p class="setting-feedback">Update validates the Compose model, pulls configured images and recreates changed services. It does not remove volumes or orphan containers. Pull only downloads images; Up deploys; Down requires typed confirmation and removes project containers/network.</p></section>
           <section class="panel docker-tools-panel"><div class="panel-heading"><div><div class="eyebrow">LOCAL IMAGE CACHE</div><h3>Docker images</h3></div><span class="table-count" id="docker-image-count">—</span></div><div id="docker-images" class="ops-list"><div class="empty-state">Docker images have not been loaded.</div></div></section>
         </div>
-        <section class="panel maintenance-panel"><div class="panel-heading"><div><div class="eyebrow">READ-ONLY HOUSEKEEPING</div><h3>Docker maintenance centre</h3></div><span class="table-count" id="maintenance-updated">Not checked</span></div><div class="maintenance-summary" id="maintenance-summary"><div class="empty-state">Open Docker to generate a maintenance report.</div></div><div class="maintenance-recommendations" id="maintenance-recommendations"></div><p class="setting-feedback">Recommendations only. NEXUS does not automatically prune images, remove containers or delete volumes. Review workloads before cleaning anything.</p></section>
-        <section class="panel image-update-panel"><div class="panel-heading"><div><div class="eyebrow">REGISTRY COMPARISON · READ ONLY</div><h3>Image update check</h3></div><div class="image-update-actions"><span class="table-count" id="image-update-checked">Not checked</span><button class="outline-button" id="docker-image-updates-check" type="button">Check registry ↗</button></div></div><div class="image-update-summary" id="image-update-summary"><div class="empty-state">Check registries to compare local image digests with their published versions.</div></div><div class="image-update-list" id="image-update-list"></div><p class="setting-feedback">This compares registry digests; it does not pull, replace, restart or remove anything. Private registries may require credentials. Multi-platform digest differences are marked for manual review.</p></section>
-        <div class="docker-container-grid" id="docker-container-grid"><div class="empty-state">Open Docker to load container inventory.</div></div>
-        <section class="panel docker-inspector" id="docker-inspector" hidden><div class="panel-heading"><div><div class="eyebrow">CONTAINER OUTPUT</div><h3 id="docker-inspector-title">Container details</h3></div><button class="text-button" id="docker-inspector-close" type="button">Close ×</button></div><div id="docker-inspector-meta" class="docker-inspector-meta"></div><pre id="docker-logs-output" class="docker-log-output">Select Logs on a container to view its recent output.</pre><div id="docker-resource-editor" class="docker-resource-editor" hidden></div></section>
+        <section class="panel maintenance-panel" data-docker-panel="updates"><div class="panel-heading"><div><div class="eyebrow">READ-ONLY HOUSEKEEPING</div><h3>Docker maintenance centre</h3></div><span class="table-count" id="maintenance-updated">Not checked</span></div><div class="maintenance-summary" id="maintenance-summary"><div class="empty-state">Open Docker to generate a maintenance report.</div></div><div class="maintenance-recommendations" id="maintenance-recommendations"></div><p class="setting-feedback">Recommendations only. NEXUS does not automatically prune images, remove containers or delete volumes. Review workloads before cleaning anything.</p></section>
+        <section class="panel image-update-panel" data-docker-panel="updates"><div class="panel-heading"><div><div class="eyebrow">REGISTRY COMPARISON · READ ONLY</div><h3>Image update check</h3></div><div class="image-update-actions"><span class="table-count" id="image-update-checked">Not checked</span><button class="outline-button" id="docker-image-updates-check" type="button">Check registry ↗</button></div></div><div class="image-update-summary" id="image-update-summary"><div class="empty-state">Check registries to compare local image digests with their published versions.</div></div><div class="image-update-list" id="image-update-list"></div><p class="setting-feedback">This compares registry digests; it does not pull, replace, restart or remove anything. Private registries may require credentials. Multi-platform digest differences are marked for manual review.</p></section>
+        <div class="docker-container-grid" id="docker-container-grid" data-docker-panel="containers"><div class="empty-state">Open Docker to load container inventory.</div></div>
+        <section class="panel docker-inspector" id="docker-inspector" data-docker-panel="containers" hidden><div class="panel-heading"><div><div class="eyebrow">CONTAINER OUTPUT</div><h3 id="docker-inspector-title">Container details</h3></div><button class="text-button" id="docker-inspector-close" type="button">Close ×</button></div><div id="docker-inspector-meta" class="docker-inspector-meta"></div><pre id="docker-logs-output" class="docker-log-output">Select Logs on a container to view its recent output.</pre><div id="docker-resource-editor" class="docker-resource-editor" hidden></div></section>
         <div class="settings-info"><span class="settings-info-icon">ⓘ</span><p>Docker socket access is highly privileged: anyone who compromises a process with this socket can effectively gain control of the Docker LXC. Enable it only on a trusted private network, keep NEXUS authentication enabled in live mode, and do not expose this port to the public internet. NEXUS only exposes container start, graceful stop, restart, inspect and logs—not arbitrary exec or host shell access.</p></div>
       </section>
 
@@ -158,14 +185,23 @@
       </section>
 
       <section class="page-view" id="view-operations">
-        <div class="page-heading"><div><div class="eyebrow">INFRASTRUCTURE CONTROL</div><h1>Operations<span class="heading-period">.</span></h1><p class="muted">Network and host-service inventory, protected snapshots, backups and an audit trail.</p></div><div class="heading-actions"><button class="outline-button" id="operations-refresh">↻ Refresh inventory</button></div></div>
-        <section class="panel cluster-health-panel">
+        <div class="page-heading"><div><div class="eyebrow">INFRASTRUCTURE CONTROL</div><h1>Operations<span class="heading-period">.</span></h1><p class="muted">Snapshots, backups, schedules, system health and audit logs — organized into tabs so you don’t have to scroll.</p></div><div class="heading-actions"><button class="outline-button" id="operations-refresh">↻ Refresh inventory</button></div></div>
+        <div class="subtab-bar" role="tablist" aria-label="Operations sections">
+          <button type="button" role="tab" class="subtab active" data-ops-tab="backups" aria-selected="true">Backups</button>
+          <button type="button" role="tab" class="subtab" data-ops-tab="automation" aria-selected="false">Automation</button>
+          <button type="button" role="tab" class="subtab" data-ops-tab="system" aria-selected="false">System</button>
+          <button type="button" role="tab" class="subtab" data-ops-tab="pbs" aria-selected="false">PBS</button>
+          <button type="button" role="tab" class="subtab" data-ops-tab="audit" aria-selected="false">Audit</button>
+          <button type="button" role="tab" class="subtab" data-ops-tab="all" aria-selected="false">Show all</button>
+        </div>
+        <p class="tab-guide" id="ops-tab-guide">Take a snapshot before updating a guest, run a manual backup, or restore an archive into a new guest ID.</p>
+        <section class="panel cluster-health-panel" data-ops-panel="system">
           <div class="panel-heading"><div><div class="eyebrow">CLUSTER STATE · READ ONLY</div><h3>Quorum, node membership & HA</h3></div><div class="host-maintenance-actions"><span class="table-count" id="cluster-health-updated">Not checked</span><button class="outline-button" id="cluster-health-refresh" type="button">↻ Refresh</button></div></div>
           <div class="cluster-summary" id="cluster-summary"><div class="empty-state">Open Operations to inspect cluster membership and quorum.</div></div>
           <div class="cluster-health-columns"><section><div class="eyebrow">CLUSTER NODES</div><div id="cluster-node-list" class="ops-list"><div class="empty-state">No cluster nodes loaded.</div></div></section><section><div class="eyebrow">HIGH AVAILABILITY RESOURCES</div><div id="cluster-ha-list" class="ops-list"><div class="empty-state">No HA resources loaded.</div></div></section></div>
           <p class="setting-feedback" id="cluster-health-note">Read-only inventory. NEXUS does not migrate guests, fence nodes or change HA state.</p>
         </section>
-        <section class="panel pbs-inventory-panel">
+        <section class="panel pbs-inventory-panel" data-ops-panel="pbs">
           <div class="panel-heading"><div><div class="eyebrow">BACKUP SERVER · READ ONLY</div><h3>Proxmox Backup Server</h3></div><div class="host-maintenance-actions"><span class="table-count" id="pbs-updated">Not checked</span><button class="outline-button" id="pbs-refresh" type="button">↻ Refresh</button></div></div>
           <div id="pbs-summary" class="pbs-summary"><div class="empty-state">Open Operations to inspect PBS datastores and backup verification state.</div></div>
           <div class="pbs-columns">
@@ -197,35 +233,35 @@
           </section>
           <p class="setting-feedback" id="pbs-note">Optional integration. Configure a separate read-only PBS API token in the NEXUS environment. NEXUS does not start verification jobs, prune or delete PBS backups. PBS restore is a separate, explicit PVE action.</p>
         </section>
-        <div class="bottom-grid operations-grid">
+        <div class="bottom-grid operations-grid" data-ops-panel="system">
           <section class="panel"><div class="panel-heading"><div><div class="eyebrow">NETWORK</div><h3>Node interfaces</h3></div><span class="table-count" id="network-count">—</span></div><div id="network-list" class="ops-list"><div class="empty-state">Open Operations to load inventory.</div></div></section>
           <section class="panel"><div class="panel-heading"><div><div class="eyebrow">PHYSICAL STORAGE</div><h3>Disks detected by Proxmox</h3></div><span class="table-count" id="disk-count">—</span></div><div id="physical-disks" class="ops-list"><div class="empty-state">Open Operations to load inventory.</div></div></section>
           <section class="panel"><div class="panel-heading"><div><div class="eyebrow">SYSTEMD / PVE</div><h3>Host services</h3></div><span class="table-count" id="service-count">—</span></div><div id="host-services" class="ops-list"><div class="empty-state">Open Operations to load inventory.</div></div></section>
         </div>
-        <section class="panel host-maintenance-panel">
+        <section class="panel host-maintenance-panel" data-ops-panel="system">
           <div class="panel-heading"><div><div class="eyebrow">HOST MAINTENANCE · READ ONLY</div><h3>Host package maintenance</h3></div><div class="host-maintenance-actions"><span class="table-count" id="host-maintenance-updated">Not checked</span><button class="outline-button" id="host-maintenance-refresh" type="button">↻ Refresh</button></div></div>
           <div class="host-maintenance-summary" id="host-maintenance-summary"><div class="empty-state">Open Operations to check package, repository and APT history.</div></div>
           <div class="host-maintenance-columns"><section><div class="eyebrow">AVAILABLE PACKAGES</div><div id="host-update-list" class="ops-list"><div class="empty-state">No update list loaded.</div></div></section><section><div class="eyebrow">APT REPOSITORIES</div><div id="host-repository-list" class="ops-list"><div class="empty-state">No repository list loaded.</div></div><div class="eyebrow host-history-heading">RECENT PACKAGE TRANSACTIONS</div><div id="host-apt-history" class="ops-list"><div class="empty-state">No APT history loaded.</div></div></section></div>
           <p class="setting-feedback">NEXUS only reads package and repository information. It does not refresh APT indexes, install upgrades, or change repositories. Proxmox may require additional privileges to list available packages; permission errors are shown without requesting broader access.</p>
         </section>
-        <section class="panel firewall-posture-panel">
+        <section class="panel firewall-posture-panel" data-ops-panel="system">
           <div class="panel-heading"><div><div class="eyebrow">SECURITY POSTURE · READ ONLY</div><h3>Firewall posture</h3></div><div class="host-maintenance-actions"><span class="table-count" id="firewall-updated">Not checked</span><button class="outline-button" id="firewall-refresh" type="button">↻ Refresh</button></div></div>
           <div class="firewall-summary" id="firewall-summary"><div class="empty-state">Open Operations to inspect cluster and node firewall configuration.</div></div>
           <div class="firewall-columns"><section><div class="eyebrow">CLUSTER FIREWALL RULES</div><div id="cluster-firewall-rules" class="ops-list"><div class="empty-state">No cluster rules loaded.</div></div></section><section><div class="eyebrow">NODE FIREWALL RULES</div><div id="node-firewall-rules" class="ops-list"><div class="empty-state">No node rules loaded.</div></div></section></div>
           <p class="setting-feedback">This shows configured rules and policies only; it is not a live packet test. NEXUS does not enable, disable, create, edit or delete firewall rules. A missing permission is shown separately from a firewall that is disabled.</p>
         </section>
-        <section class="panel sdn-inventory-panel">
+        <section class="panel sdn-inventory-panel" data-ops-panel="system">
           <div class="panel-heading"><div><div class="eyebrow">SOFTWARE-DEFINED NETWORKING · READ ONLY</div><h3>SDN zones & virtual networks</h3></div><div class="host-maintenance-actions"><span class="table-count" id="sdn-updated">Not checked</span><button class="outline-button" id="sdn-refresh" type="button">↻ Refresh</button></div></div>
           <div class="sdn-summary" id="sdn-summary"><div class="empty-state">Open Operations to inspect Proxmox SDN zones and VNets.</div></div>
           <div class="sdn-columns"><section><div class="eyebrow">SDN ZONES</div><div id="sdn-zone-list" class="ops-list"><div class="empty-state">No SDN zones loaded.</div></div></section><section><div class="eyebrow">VIRTUAL NETWORKS</div><div id="sdn-vnet-list" class="ops-list"><div class="empty-state">No VNets loaded.</div></div></section></div>
           <p class="setting-feedback" id="sdn-errors">Read-only inventory. NEXUS does not create, edit or apply SDN configuration.</p>
         </section>
-        <div class="bottom-grid operations-grid operations-forms">
+        <div class="bottom-grid operations-grid operations-forms" data-ops-panel="backups">
           <section class="panel settings-panel"><div class="eyebrow">RECOVERY POINT</div><h3>Create guest snapshot</h3><p class="muted">Creates a Proxmox snapshot. Choose a running or stopped guest and a unique snapshot name.</p><form id="snapshot-form" class="ops-form"><label>Guest<select id="snapshot-resource" required></select></label><label>Snapshot name<input id="snapshot-name" maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,39}" placeholder="before-maintenance" required></label><label>Description<input id="snapshot-description" maxlength="200" placeholder="Optional notes"></label><button class="primary-button" type="submit">Create snapshot <span>→</span></button></form></section>
           <section class="panel settings-panel"><div class="eyebrow">BACKUP JOB</div><h3>Run guest backup</h3><p class="muted">Starts a Proxmox vzdump job. Verify destination capacity and retention separately.</p><form id="backup-form" class="ops-form"><label>Guest<select id="backup-resource" required></select></label><label>Destination storage<select id="backup-storage" required></select></label><label>Mode<select id="backup-mode"><option value="snapshot">Snapshot (recommended)</option><option value="suspend">Suspend</option><option value="stop">Stop guest</option></select></label><button class="outline-button" id="backup-preflight" type="button">Check capacity first</button><div class="backup-preflight-result" id="backup-preflight-result" aria-live="polite">Run a capacity check before starting a large backup.</div><button class="primary-button" type="submit">Start backup <span>→</span></button></form></section>
         </div>
-        <section class="panel settings-panel restore-workflow"><div class="eyebrow">DISASTER RECOVERY</div><h3>Restore a backup as a new guest</h3><p class="muted">Browse backup archives on a Proxmox storage and restore into a new VM/CT ID. NEXUS deliberately refuses to overwrite an existing guest in this workflow.</p><form id="restore-form" class="ops-form restore-form"><label>Backup storage<select id="restore-backup-storage" required></select></label><label>Backup archive<select id="restore-archive" required><option value="">Choose a backup archive</option></select></label><label>Restore type<select id="restore-type"><option value="qemu">Virtual machine (QEMU)</option><option value="lxc">LXC container</option></select></label><label>New VM / CT ID<input id="restore-newid" type="number" min="100" max="999999999" step="1" placeholder="205" required></label><label>Target storage (optional)<select id="restore-target-storage"><option value="">Use archive/default storage</option></select></label><button class="outline-button" id="restore-preflight" type="button">Check restore compatibility</button><div class="backup-preflight-result" id="restore-preflight-result" aria-live="polite">Select an archive and target ID, then run a compatibility check.</div><button class="primary-button" type="submit">Restore as new guest <span>→</span></button></form><p class="setting-feedback" id="restore-feedback">Restores can consume substantial disk space and may take a long time. Check available capacity before starting.</p></section>
-        <section class="panel settings-panel backup-lifecycle-panel">
+        <section class="panel settings-panel restore-workflow" data-ops-panel="backups"><div class="eyebrow">DISASTER RECOVERY</div><h3>Restore a backup as a new guest</h3><p class="muted">Browse backup archives on a Proxmox storage and restore into a new VM/CT ID. NEXUS deliberately refuses to overwrite an existing guest in this workflow.</p><form id="restore-form" class="ops-form restore-form"><label>Backup storage<select id="restore-backup-storage" required></select></label><label>Backup archive<select id="restore-archive" required><option value="">Choose a backup archive</option></select></label><label>Restore type<select id="restore-type"><option value="qemu">Virtual machine (QEMU)</option><option value="lxc">LXC container</option></select></label><label>New VM / CT ID<input id="restore-newid" type="number" min="100" max="999999999" step="1" placeholder="205" required></label><label>Target storage (optional)<select id="restore-target-storage"><option value="">Use archive/default storage</option></select></label><button class="outline-button" id="restore-preflight" type="button">Check restore compatibility</button><div class="backup-preflight-result" id="restore-preflight-result" aria-live="polite">Select an archive and target ID, then run a compatibility check.</div><button class="primary-button" type="submit">Restore as new guest <span>→</span></button></form><p class="setting-feedback" id="restore-feedback">Restores can consume substantial disk space and may take a long time. Check available capacity before starting.</p></section>
+        <section class="panel settings-panel backup-lifecycle-panel" data-ops-panel="backups">
           <div class="panel-heading"><div><div class="eyebrow">BACKUP LIFECYCLE</div><h3>Archive catalogue & retention review</h3></div><span class="table-count" id="backup-lifecycle-count">— archives</span></div>
           <p class="muted">Review archive age, size and retention recommendations per guest. NEXUS never automatically deletes backup archives.</p>
           <div class="retention-controls">
@@ -238,9 +274,14 @@
           <div class="settings-info"><span class="settings-info-icon">ⓘ</span><p><strong>Integrity status is not verified.</strong> Proxmox storage metadata does not prove that archive contents are readable. Use a restore drill to a disposable guest and verify the recovered system. Retention flags are review recommendations only; deletion remains a separate manual Proxmox operation.</p></div>
         </section>
 
-        <section class="panel settings-panel automation-panel">
+        <section class="panel settings-panel automation-panel" data-ops-panel="automation">
           <div class="panel-heading"><div><div class="eyebrow">AUTOMATION</div><h3>Scheduled backups</h3></div><span class="secure-badge" id="automation-webhook-state">Notifications not configured</span><button class="outline-button" id="automation-webhook-test" type="button" hidden>Test notification</button></div>
-          <p class="muted">Create recurring Proxmox backup jobs. Schedules use the Docker LXC's local timezone. The service must remain running for a scheduled job to fire.</p>
+          <p class="muted">Pick a quick preset below or fill in the form. Schedules run automatically using the Docker LXC’s local timezone.</p>
+          <div class="preset-bar" aria-label="Quick backup presets">
+            <button type="button" class="preset-chip" data-backup-preset="nightly">Nightly 02:00 (Daily)</button>
+            <button type="button" class="preset-chip" data-backup-preset="weekly">Weekly Sun 03:00</button>
+            <button type="button" class="preset-chip subtle" data-jump-ops="backups">Take manual snapshot →</button>
+          </div>
           <form id="automation-form" class="ops-form automation-form">
             <label>Guest<select id="automation-resource" required></select></label>
             <label>Backup storage<select id="automation-storage" required></select></label>
@@ -267,7 +308,7 @@
           <div class="automation-metrics" id="automation-metrics"><span>24-hour history</span><strong>Waiting for samples…</strong></div><section class="automation-alerts-panel"><div class="panel-heading"><div><div class="eyebrow">ALERT CENTRE</div><h3>Threshold alerts</h3></div><span class="table-count" id="automation-alert-count">0 active</span></div><div id="automation-alert-list" class="ops-list"><div class="empty-state">No alerts recorded.</div></div></section><div id="automation-policy-list" class="ops-list automation-policy-list"><div class="empty-state">No scheduled backups configured.</div></div>
           <div class="settings-info"><span class="settings-info-icon">ⓘ</span><p>Schedules submit Proxmox backup tasks; they do not enforce retention or delete old backups. Check storage capacity and Proxmox task history. For notifications, configure an HTTPS NEXUS_WEBHOOK_URL in the server environment.</p></div>
         </section>
-        <section class="panel activity-table-panel operations-audit"><div class="panel-heading"><div><div class="eyebrow">SECURITY & ACCOUNTABILITY</div><h3>NEXUS audit trail</h3></div><span class="table-count" id="audit-count">— events</span></div><div id="audit-table" class="activity-table-wrap"><div class="empty-state">Audit events appear here when operations are requested.</div></div></section>
+        <section class="panel activity-table-panel operations-audit" data-ops-panel="audit"><div class="panel-heading"><div><div class="eyebrow">SECURITY & ACCOUNTABILITY</div><h3>NEXUS audit trail</h3></div><span class="table-count" id="audit-count">— events</span></div><div id="audit-table" class="activity-table-wrap"><div class="empty-state">Audit events appear here when operations are requested.</div></div></section>
         <div class="settings-info"><span class="settings-info-icon">ⓘ</span><p>Network and service inventory is read-only. Snapshot and backup actions are sent to the Proxmox API only after explicit form submission. NEXUS does not expose host shell, disk formatting or firewall editing.</p></div>
       </section>
 
@@ -353,6 +394,6 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" integrity="sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP" crossorigin="anonymous">
   <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js" integrity="sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/" defer crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js" integrity="sha384-iF+jqbuti4XlB64clWgFWYEscb+UnSRv3VgVikGYZu+otNFnSHr7y7NcKfBnGizn" defer crossorigin="anonymous"></script>
-  <script src="/app.js?v=2.14.1" defer></script>
+  <script src="/app.js?v=2.14.2" defer></script>
 </body>
 </html>

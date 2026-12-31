@@ -781,6 +781,7 @@ async function loadAutomation() {
   try {
     state.automation = await api('/api/automation?hours=24');
     renderAutomation();
+    updateSetupGuide();
   } catch (error) { showToast(`Automation: ${error.message}`, 'error'); }
 }
 function renderAutomation() {
@@ -2048,6 +2049,8 @@ async function boot() {
     state.status = await api('/api/status');
     hideLogin();
     await refreshData(true);
+    updateSetupGuide();
+    api('/api/automation?hours=24').then(data => { state.automation = data; updateSetupGuide(); }).catch(() => {});
     const hashView = window.location.hash.slice(1);
     if (['overview', 'compute', 'docker', 'storage', 'activity', 'operations', 'services', 'settings'].includes(hashView)) setView(hashView);
   } catch (error) {
@@ -2056,7 +2059,95 @@ async function boot() {
   }
 }
 
+const OPS_TAB_GUIDES = {
+  backups: 'Take a snapshot before updating a guest, run a manual backup, or restore an archive into a new guest ID.',
+  automation: 'Pick a 1-tap preset to fill out a nightly or weekly backup schedule, plan maintenance windows, or review threshold alerts.',
+  system: 'Read-only health view of your cluster, network interfaces, physical disks, services, updates, firewall, and SDN.',
+  pbs: 'Optional Proxmox Backup Server monitoring and guarded snapshot restore (only needed if you run a separate PBS host).',
+  audit: 'History of every action requested through NEXUS, including timestamps and outcomes.',
+  all: 'Showing every Operations section on one page. Switch to a tab above to keep it simple.',
+};
+const DOCKER_TAB_GUIDES = {
+  containers: 'Start, stop, restart, inspect settings, or view recent logs for any container in CT 101.',
+  stacks: 'Manage Compose projects, view update history, and browse cached Docker images.',
+  updates: 'Read-only housekeeping report and registry digest check (never pulls or deletes automatically).',
+  all: 'Showing every Docker section on one page. Switch to a tab above to keep it simple.',
+};
+function setOpsTab(tab = 'backups') {
+  const chosen = OPS_TAB_GUIDES[tab] ? tab : 'backups';
+  $$('[data-ops-tab]').forEach(btn => {
+    const active = btn.dataset.opsTab === chosen;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  $$('[data-ops-panel]').forEach(panel => {
+    panel.hidden = chosen !== 'all' && panel.dataset.opsPanel !== chosen;
+  });
+  const guide = $('#ops-tab-guide');
+  if (guide) guide.textContent = OPS_TAB_GUIDES[chosen];
+}
+function setDockerTab(tab = 'containers') {
+  const chosen = DOCKER_TAB_GUIDES[tab] ? tab : 'containers';
+  $$('[data-docker-tab]').forEach(btn => {
+    const active = btn.dataset.dockerTab === chosen;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  $$('[data-docker-panel]').forEach(panel => {
+    panel.hidden = chosen !== 'all' && panel.dataset.dockerPanel !== chosen;
+  });
+  const guide = $('#docker-tab-guide');
+  if (guide) guide.textContent = DOCKER_TAB_GUIDES[chosen];
+}
+function updateSetupGuide() {
+  const card = $('#setup-guide-card');
+  if (!card) return;
+  const pveOk = Boolean(state.overview?.connected && (state.status?.demo || state.status?.pveConfigured));
+  const guestsCount = computeResources().length;
+  const guestsOk = guestsCount > 0;
+  const dockerOk = Boolean(state.status?.dockerConfigured);
+  const policyCount = state.automation?.policies?.length || 0;
+  const backupOk = policyCount > 0;
+  const setStep = (key, ok, warn, text) => {
+    const dot = $(`#guide-dot-${key}`);
+    const label = $(`#guide-text-${key}`);
+    if (dot) { dot.classList.toggle('ok', ok); dot.classList.toggle('warn', !ok && warn); }
+    if (label) label.textContent = text;
+  };
+  setStep('pve', pveOk, !pveOk, pveOk ? (state.status?.demo ? 'Demo preview active' : `Connected (${state.status?.host || 'Proxmox'})`) : 'Open Settings to test connection');
+  setStep('guests', guestsOk, pveOk && !guestsOk, guestsOk ? `${guestsCount} guest${guestsCount === 1 ? '' : 's'} discovered` : 'No VMs/LXCs visible yet');
+  setStep('docker', dockerOk, false, dockerOk ? 'Docker socket connected' : 'Optional — disabled by default');
+  setStep('backup', backupOk, false, backupOk ? `${policyCount} schedule${policyCount === 1 ? '' : 's'} active` : 'Tap to pick a nightly preset');
+  const done = [pveOk, guestsOk, dockerOk, backupOk].filter(Boolean).length;
+  const progress = $('#setup-guide-progress');
+  if (progress) progress.textContent = `${done} / 4 ready`;
+  if (done === 4) card.open = false;
+}
+function applyBackupPreset(preset) {
+  const form = $('#automation-form');
+  if (!form) return;
+  const isNightly = preset === 'nightly';
+  $('#automation-time').value = isNightly ? '02:00' : '03:00';
+  $('#automation-mode').value = 'snapshot';
+  $('#automation-label').value = isNightly ? 'Nightly backup' : 'Weekly backup';
+  $$('.automation-days input[type="checkbox"]').forEach(box => {
+    box.checked = isNightly ? true : box.value === '0';
+  });
+  showToast(isNightly ? 'Nightly 02:00 preset filled — pick guest & storage, then Save.' : 'Weekly Sunday 03:00 preset filled — pick guest & storage, then Save.');
+  const submit = $('button[type="submit"]', form);
+  if (submit) submit.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
 $$('[data-view]').forEach(button => button.addEventListener('click', () => setView(button.dataset.view)));
+$$('[data-jump-ops]').forEach(button => button.addEventListener('click', () => {
+  setView('operations');
+  setOpsTab(button.dataset.jumpOps);
+}));
+$$('[data-ops-tab]').forEach(button => button.addEventListener('click', () => setOpsTab(button.dataset.opsTab)));
+$$('[data-docker-tab]').forEach(button => button.addEventListener('click', () => setDockerTab(button.dataset.dockerTab)));
+$$('[data-backup-preset]').forEach(button => button.addEventListener('click', () => applyBackupPreset(button.dataset.backupPreset)));
+setOpsTab('backups');
+setDockerTab('containers');
 $('#refresh-button').addEventListener('click', () => refreshData());
 $('#performance-node').addEventListener('change', () => loadPerformanceHistory(state.rrd.timeframe, true));
 $('#storage-target').addEventListener('change', () => loadStorageHistory(state.storageRrd.timeframe, true));
