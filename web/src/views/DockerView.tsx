@@ -15,9 +15,29 @@ import {
   Wrench,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { cn, formatBytes, formatDateTime } from '../lib/format';
+import { cn, formatBytes, formatClock, formatDateTime } from '../lib/format';
 import { Badge, Button, Card, CardHeader, Drawer, EmptyState, Field, SubTabs } from '../components/ui';
 import type { ComposeProject, ConfirmOptions, DockerContainer, DockerStatus, DockerTab } from '../types';
+
+/** Same as Docker's own view: paused and restarting (crash-looping) containers are not stopped. */
+const ACTIVE_STATES = ['running', 'paused', 'restarting'];
+
+function containerBadge(c: DockerContainer & { health?: string | null }): { tone: 'green' | 'cyan' | 'amber' | 'red' | 'slate'; label: string } {
+  if (c.state === 'running') {
+    if (c.health === 'unhealthy') return { tone: 'red', label: 'Unhealthy' };
+    if (c.health === 'starting') return { tone: 'cyan', label: 'Starting' };
+    return { tone: 'green', label: 'Running' };
+  }
+  if (c.state === 'restarting') return { tone: 'red', label: c.status || 'Restarting' };
+  if (c.state === 'paused') return { tone: 'amber', label: 'Paused' };
+  if (c.state === 'dead') return { tone: 'red', label: 'Dead' };
+  // 130, 137 and 143 are what a normal "docker stop" leaves behind; any other non-zero code is the app failing.
+  const exitCode = Number(c.status?.match(/^Exited \((\d+)\)/)?.[1] ?? 0);
+  return { tone: [0, 130, 137, 143].includes(exitCode) ? 'slate' : 'red', label: c.status || c.state };
+}
+
+/** null = loaded fine; otherwise why that list is missing. */
+type DetailErrors = Record<'images' | 'projects' | 'history' | 'maintenance', string | null>;
 
 export function DockerView({
   onContainersCount,
@@ -39,6 +59,10 @@ export function DockerView({
   const [loading, setLoading] = useState(false);
   const [updatesLoading, setUpdatesLoading] = useState(false);
   const [containersError, setContainersError] = useState('');
+  // null until the first answer: "not loaded yet" and "failed" must not read as "none".
+  const [detailErrors, setDetailErrors] = useState<DetailErrors | null>(null);
+  const [composeConfigured, setComposeConfigured] = useState(true);
+  const [loadedAt, setLoadedAt] = useState<number | null>(null);
   const [containerBusy, setContainerBusy] = useState<string | null>(null);
   const [composeBusy, setComposeBusy] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -66,18 +90,26 @@ export function DockerView({
         onContainersCount(null);
       }
 
-      if (st?.available) {
-        const [imgRes, projRes, histRes, maintRes] = await Promise.all([
-          api<any>('/api/docker/images').catch(() => ({ images: [] })),
-          api<any>('/api/docker/compose/projects').catch(() => ({ projects: [] })),
-          api<any>('/api/docker/compose/history').catch(() => ({ history: [] })),
-          api<any>('/api/docker/maintenance').catch(() => null),
-        ]);
-        setImages(imgRes?.images || []);
-        setProjects(projRes?.projects || []);
-        setHistory(histRes?.history || histRes?.entries || []);
-        setMaintenance(maintRes);
-      }
+      setLoadedAt(Date.now());
+
+      const read = (path: string): Promise<{ data: any; error: string | null }> =>
+        st?.available
+          ? api<any>(path)
+              .then((data) => ({ data, error: null }))
+              .catch((e) => ({ data: null, error: e.message || 'Request failed.' }))
+          : Promise.resolve({ data: null, error: st?.message || 'Docker is not available.' });
+      const [imgRes, projRes, histRes, maintRes] = await Promise.all([
+        read('/api/docker/images'),
+        read('/api/docker/compose/projects'),
+        read('/api/docker/compose/history'),
+        read('/api/docker/maintenance'),
+      ]);
+      setImages(imgRes.data?.images || []);
+      setProjects(projRes.data?.projects || []);
+      setComposeConfigured(projRes.data?.configured !== false);
+      setHistory(histRes.data?.history || histRes.data?.entries || []);
+      setMaintenance(maintRes.data);
+      setDetailErrors({ images: imgRes.error, projects: projRes.error, history: histRes.error, maintenance: maintRes.error });
     } finally {
       setLoading(false);
     }
@@ -137,11 +169,14 @@ export function DockerView({
     }
     setComposeBusy(`${project.name}:${action}`);
     try {
-      await api(`/api/docker/compose/projects/${encodeURIComponent(project.name)}/${action}`, {
+      const res = await api<any>(`/api/docker/compose/projects/${encodeURIComponent(project.name)}/${action}`, {
         method: 'POST',
         body: JSON.stringify({ confirmation }),
       });
       toast(`Compose ${action} completed for ${project.name}.`);
+      if (res?.historyWarning) toast(res.historyWarning, 'error');
+      // The images may have changed, so an earlier registry comparison no longer holds.
+      if (action === 'update' || action === 'pull') setUpdates(null);
       loadAll();
     } catch (err: any) {
       toast(err.message, 'error');
@@ -153,9 +188,11 @@ export function DockerView({
   async function checkUpdates() {
     setUpdatesLoading(true);
     try {
-      const res = await api('/api/docker/image-updates');
+      const res = await api<any>('/api/docker/image-updates');
       setUpdates(res);
-      toast('Registry digest comparison completed.');
+      const unresolved = Number(res?.summary?.unresolved || 0);
+      if (unresolved) toast(`${unresolved} of ${res.summary.checked} image tags could not be compared.`, 'info');
+      else toast('Registry digest comparison completed.');
     } catch (err: any) {
       toast(err.message, 'error');
     } finally {
@@ -164,7 +201,19 @@ export function DockerView({
   }
 
   const runningCount = containers.filter((c) => c.state === 'running').length;
-  const stoppedCount = containers.length - runningCount;
+  const stoppedCount = containers.filter((c) => !ACTIVE_STATES.includes(c.state)).length;
+  const otherCount = containers.length - runningCount - stoppedCount;
+  const countsKnown = Boolean(status?.available && !containersError);
+
+  /** Shown when a list is empty; only says "none" once Docker really answered. */
+  function emptyList(key: keyof DetailErrors, what: string, title: string, description?: string) {
+    if (!detailErrors) return <EmptyState title={`Loading ${what}…`} />;
+    const error = detailErrors[key];
+    if (error) {
+      return <EmptyState icon={<ShieldAlert className="w-7 h-7 text-rose-400" />} title={`Unable to load ${what}`} description={error} />;
+    }
+    return <EmptyState title={title} description={description} />;
+  }
   const filtered = containers.filter((c) => {
     const q = query.trim().toLowerCase();
     if (!q) return true;
@@ -189,9 +238,13 @@ export function DockerView({
             Containers, Compose stacks, logs, resource limits and read-only update checks.
           </p>
         </div>
-        <Button variant="secondary" size="sm" onClick={loadAll} disabled={loading}>
-          <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} /> Refresh
-        </Button>
+        <div className="flex items-center gap-3">
+          {/* This page is not part of the automatic refresh. */}
+          {loadedAt && <span className="text-xs text-[var(--text-soft)] tabular-nums">As of {formatClock(loadedAt)}</span>}
+          <Button variant="secondary" size="sm" onClick={loadAll} disabled={loading}>
+            <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} /> Refresh
+          </Button>
+        </div>
       </div>
 
       {!status?.available && status !== null && (
@@ -210,10 +263,10 @@ export function DockerView({
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
-          ['Containers', status?.available ? containers.length : '—', 'Discovered'],
-          ['Running', status?.available ? runningCount : '—', 'Active'],
-          ['Stopped', status?.available ? stoppedCount : '—', 'Inactive'],
-          ['Compose Stacks', status?.available ? projects.length : '—', 'Managed'],
+          ['Containers', countsKnown ? containers.length : '—', countsKnown && otherCount ? `${otherCount} paused or restarting` : 'Discovered'],
+          ['Running', countsKnown ? runningCount : '—', 'Active'],
+          ['Stopped', countsKnown ? stoppedCount : '—', 'Inactive'],
+          ['Compose Stacks', detailErrors && !detailErrors.projects && composeConfigured ? projects.length : '—', 'Managed'],
         ].map(([label, val, hint]) => (
           <Card key={String(label)} className="p-4">
             <div className="font-mono text-[11px] uppercase tracking-wider text-[var(--text-soft)]">{label}</div>
@@ -248,7 +301,8 @@ export function DockerView({
           {filtered.length ? (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {filtered.map((c) => {
-                const up = c.state === 'running';
+                const up = c.state === 'running' || c.state === 'restarting';
+                const badge = containerBadge(c);
                 const portsText = Array.isArray(c.ports) && c.ports.length
                   ? c.ports
                       .map((p: any) =>
@@ -266,7 +320,7 @@ export function DockerView({
                         <div
                           className={cn(
                             'w-9 h-9 rounded-xl flex items-center justify-center border shrink-0',
-                            up ? 'bg-emerald-400/10 border-emerald-400/25 text-emerald-300' : 'bg-slate-500/10 border-[var(--border)] text-[var(--text-soft)]'
+                            badge.tone === 'green' ? 'bg-emerald-400/10 border-emerald-400/25 text-emerald-300' : 'bg-slate-500/10 border-[var(--border)] text-[var(--text-soft)]'
                           )}
                         >
                           <Box className="w-4 h-4" />
@@ -276,7 +330,7 @@ export function DockerView({
                           <div className="text-[11px] font-mono text-[var(--text-soft)] truncate">{c.image}</div>
                         </div>
                       </div>
-                      <Badge tone={up ? 'green' : 'slate'}>{up ? 'Running' : c.state}</Badge>
+                      <Badge tone={badge.tone}>{badge.label}</Badge>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 text-xs py-2.5 border-y border-[var(--border)]">
@@ -329,11 +383,15 @@ export function DockerView({
               description={containersError}
               action={<Button size="sm" variant="secondary" onClick={loadAll}>Retry</Button>}
             />
+          ) : !status ? (
+            <EmptyState icon={<Box className="w-7 h-7" />} title="Loading containers…" />
+          ) : containers.length ? (
+            <EmptyState icon={<Search className="w-7 h-7" />} title="No match" description={`None of the ${containers.length} containers match “${query.trim()}”.`} />
           ) : (
             <EmptyState
               icon={<Box className="w-7 h-7" />}
-              title={status?.available ? 'No containers found' : 'Docker unavailable'}
-              description={status?.available ? 'Start a container or Compose stack to see it here.' : 'Enable Docker socket integration with ./run.sh docker.'}
+              title={status.available ? 'No containers found' : 'Docker unavailable'}
+              description={status.available ? 'Start a container or Compose stack to see it here.' : 'Enable Docker socket integration with ./run.sh docker.'}
             />
           )}
         </div>
@@ -371,8 +429,10 @@ export function DockerView({
                   </div>
                 ))}
               </div>
+            ) : composeConfigured ? (
+              emptyList('projects', 'Compose projects', 'No Compose projects', 'No folders with compose.yaml were found in COMPOSE_PROJECTS_ROOT.')
             ) : (
-              <EmptyState title="No Compose projects" description="No folders with compose.yaml were found in COMPOSE_PROJECTS_ROOT." />
+              emptyList('projects', 'Compose projects', 'Compose projects are not configured', 'Set COMPOSE_PROJECTS_ROOT and mount that folder into NEXUS to see your stacks.')
             )}
 
             <div className="mt-5 pt-4 border-t border-[var(--border)]">
@@ -392,13 +452,23 @@ export function DockerView({
                   ))}
                 </div>
               ) : (
-                <p className="text-xs text-[var(--text-muted)]">No Compose updates recorded yet.</p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  {!detailErrors
+                    ? 'Loading update history…'
+                    : detailErrors.history
+                    ? `Unable to load update history: ${detailErrors.history}`
+                    : 'No Compose updates recorded yet.'}
+                </p>
               )}
             </div>
           </Card>
 
           <Card>
-            <CardHeader eyebrow="Local Cache" title="Docker images" description={`${images.length} images cached locally.`} />
+            <CardHeader
+              eyebrow="Local Cache"
+              title="Docker images"
+              description={detailErrors && !detailErrors.images ? `${images.length} images cached locally.` : undefined}
+            />
             {images.length ? (
               <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
                 {images.map((img: any) => (
@@ -408,7 +478,9 @@ export function DockerView({
                         {(img.tags && img.tags[0]) || img.id?.slice(0, 19)}
                       </div>
                       <div className="text-[var(--text-soft)] mt-0.5">
-                        {img.containers ?? 0} container{img.containers === 1 ? '' : 's'}
+                        {img.containers === null || img.containers === undefined
+                          ? 'Usage unknown'
+                          : `${img.containers} container${img.containers === 1 ? '' : 's'}`}
                       </div>
                     </div>
                     <Badge tone="slate">{formatBytes(img.size)}</Badge>
@@ -416,7 +488,7 @@ export function DockerView({
                 ))}
               </div>
             ) : (
-              <EmptyState title="No Docker images" />
+              emptyList('images', 'Docker images', 'No Docker images')
             )}
           </Card>
         </div>
@@ -439,7 +511,8 @@ export function DockerView({
                   </div>
                   <div className="p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]">
                     <div className="text-xl font-bold text-[var(--text)]">{formatBytes(maintenance.summary.unusedImageBytes || 0, 0)}</div>
-                    <div className="text-[11px] text-[var(--text-soft)]">Reclaimable</div>
+                    {/* Image sizes include layers shared with images still in use, so this is an upper limit. */}
+                    <div className="text-[11px] text-[var(--text-soft)]">Reclaimable at most</div>
                   </div>
                 </div>
                 {(maintenance.recommendations || []).map((r: any, i: number) => {
@@ -462,7 +535,7 @@ export function DockerView({
                 })}
               </div>
             ) : (
-              <EmptyState title="Maintenance report unavailable" />
+              emptyList('maintenance', 'the maintenance report', 'Maintenance report unavailable')
             )}
           </Card>
 
@@ -476,6 +549,13 @@ export function DockerView({
                 </Button>
               }
             />
+            {updates?.summary && (
+              <p className="text-xs text-[var(--text-muted)] mb-3">
+                Checked {updates.summary.checked} image tag{updates.summary.checked === 1 ? '' : 's'} on {formatDateTime(updates.checkedAt)}.
+                {updates.summary.unresolved > 0 && ` ${updates.summary.unresolved} could not be compared.`}
+                {updates.summary.skipped > 0 && ` ${updates.summary.skipped} more were not checked.`}
+              </p>
+            )}
             {updates?.items?.length ? (
               <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
                 {updates.items.map((item: any) => (
@@ -498,6 +578,8 @@ export function DockerView({
                   </div>
                 ))}
               </div>
+            ) : updates ? (
+              <EmptyState title="Nothing to compare" description="No local image has a repository tag." />
             ) : (
               <EmptyState title="Not checked yet" description="Compare local image digests against registries without pulling anything." />
             )}
@@ -528,11 +610,13 @@ function DockerInspectorDrawer({
 }) {
   const [mode, setMode] = useState<'logs' | 'config'>('logs');
   const [logs, setLogs] = useState('');
+  const [logsLoading, setLogsLoading] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [streamError, setStreamError] = useState('');
   const logRef = useRef<HTMLPreElement | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const [details, setDetails] = useState<any>(null);
+  const [detailsError, setDetailsError] = useState('');
   const [memMb, setMemMb] = useState('0');
   const [cpu, setCpu] = useState('0');
   const [policy, setPolicy] = useState('unless-stopped');
@@ -554,7 +638,9 @@ function DockerInspectorDrawer({
     setMode(target.mode);
     setConfirmation('');
     setLogs('');
+    setLogsLoading(true);
     setDetails(null);
+    setDetailsError('');
     setMemMb('0');
     setCpu('0');
     setPolicy('unless-stopped');
@@ -564,7 +650,10 @@ function DockerInspectorDrawer({
         if (!cancelled) setLogs(res.logs || '');
       })
       .catch((err) => {
-        if (!cancelled) setLogs(err.message);
+        if (!cancelled) setStreamError(err.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLogsLoading(false);
       });
     api(`/api/docker/containers/${encodeURIComponent(target.container.id)}/details`)
       .then((res) => {
@@ -575,8 +664,8 @@ function DockerInspectorDrawer({
         setPolicy(res.config?.restartPolicy || 'unless-stopped');
         setRetries(String(res.config?.restartMaximumRetryCount ?? 0));
       })
-      .catch(() => {
-        if (!cancelled) setDetails(null);
+      .catch((err) => {
+        if (!cancelled) setDetailsError(err.message || 'Request failed.');
       });
     return () => {
       cancelled = true;
@@ -637,7 +726,7 @@ function DockerInspectorDrawer({
     if (!target || saving) return;
     setSaving(true);
     try {
-      await api(`/api/docker/containers/${encodeURIComponent(target.container.id)}/configuration`, {
+      const res = await api<any>(`/api/docker/containers/${encodeURIComponent(target.container.id)}/configuration`, {
         method: 'POST',
         body: JSON.stringify({
           containerName: target.container.name,
@@ -648,7 +737,9 @@ function DockerInspectorDrawer({
           confirmation,
         }),
       });
-      toast(`Updated configuration for ${target.container.name}.`);
+      // Docker can accept the update and still discard part of it, e.g. a memory limit the kernel does not support.
+      if (res?.warnings?.length) toast(`${target.container.name}: ${res.warnings.join(' ')}`, 'error');
+      else toast(`Updated configuration for ${target.container.name}.`);
       setConfirmation('');
       onUpdated();
       onClose();
@@ -696,7 +787,10 @@ function DockerInspectorDrawer({
                     variant="ghost"
                     onClick={() =>
                       api(`/api/docker/containers/${encodeURIComponent(target.container.id)}/logs`)
-                        .then((res) => setLogs(res.logs || ''))
+                        .then((res) => {
+                          setLogs(res.logs || '');
+                          setStreamError('');
+                        })
                         .catch((err) => toast(err.message, 'error'))
                     }
                   >
@@ -712,21 +806,39 @@ function DockerInspectorDrawer({
               ref={logRef}
               className="dark-surface p-4 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 max-h-[60vh] overflow-auto whitespace-pre-wrap break-words"
             >
-              {logs || (streaming ? 'Waiting for live log lines…' : 'No log output returned.')}
+              {logs ||
+                (streaming
+                  ? 'Waiting for live log lines…'
+                  : logsLoading
+                  ? 'Loading logs…'
+                  : streamError
+                  ? 'Logs are not available.'
+                  : 'No log output returned.')}
             </pre>
           </div>
+        ) : !details ? (
+          // Without the current values this form would show made-up limits, and saving would apply them.
+          detailsError ? (
+            <EmptyState icon={<ShieldAlert className="w-7 h-7 text-rose-400" />} title="Unable to read the current limits" description={detailsError} />
+          ) : (
+            <EmptyState title="Loading current limits…" />
+          )
         ) : (
           <form onSubmit={saveConfig} className="space-y-4">
             {details?.stats && (
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div className="p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]">
                   <span className="text-[var(--text-soft)] block">Memory Used</span>
-                  <strong className="text-sm text-[var(--text)]">{formatBytes(details.stats.memoryUsage)}</strong>
+                  <strong className="text-sm text-[var(--text)]">
+                    {details.stats.memoryUsage === null ? 'Not reported' : formatBytes(details.stats.memoryUsage)}
+                  </strong>
                 </div>
                 <div className="p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]">
                   <span className="text-[var(--text-soft)] block">Network RX / TX</span>
                   <strong className="text-sm text-[var(--text)]">
-                    {formatBytes(details.stats.networkRx)} / {formatBytes(details.stats.networkTx)}
+                    {details.stats.networkRx === null
+                      ? 'Not reported'
+                      : `${formatBytes(details.stats.networkRx)} / ${formatBytes(details.stats.networkTx)}`}
                   </strong>
                 </div>
               </div>

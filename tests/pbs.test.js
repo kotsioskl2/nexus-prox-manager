@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getPbsTaskDetail, normalizePbsInventory, normalizePbsTaskDetail } from '../src/pbs.js';
+import http from 'node:http';
+import https from 'node:https';
+import { config } from '../src/config.js';
+import { getPbsInventory, getPbsTaskDetail, normalizePbsInventory, normalizePbsTaskDetail } from '../src/pbs.js';
 
 const now = Math.floor(Date.now() / 1000);
 
@@ -54,6 +57,22 @@ test('PBS inventory normalizes datastore capacity and snapshot verification stat
   assert.equal(result.readOnly, true);
 });
 
+test('PBS history keeps scheduled verification and garbage collection, under their real PBS task names', () => {
+  const task = (worker_type, status, age) => ({ worker_type, worker_id: 'main', status, starttime: now - age, endtime: now - age + 10, upid: worker_type });
+  const { tasks } = normalizePbsInventory({
+    datastores: [],
+    tasks: [
+      task('verificationjob', 'verification failed - please check the log for details', 60),
+      task('garbage_collection', 'OK', 120),
+      task('prunejob', 'OK', 180),
+      task('syncjob', 'OK', 240),
+      task('logrotate', 'OK', 300),
+    ],
+  });
+  assert.deepEqual(tasks.map(item => item.type), ['verificationjob', 'garbage_collection', 'prunejob', 'syncjob']);
+  assert.match(tasks[0].status, /verification failed/);
+});
+
 test('PBS inventory safely handles permission failures and malformed capacity', () => {
   const result = normalizePbsInventory({
     datastores: [{ store: 'locked' }, { store: 'broken' }],
@@ -90,4 +109,36 @@ test('PBS task detail only returns bounded, allow-listed log content and status'
 test('PBS task log lookup rejects malformed identifiers before making a request', async () => {
   await assert.rejects(() => getPbsTaskDetail('../../etc/passwd'), /Invalid PBS task identifier/);
   await assert.rejects(() => getPbsTaskDetail('UPID:pbs:bad value:'), /Invalid PBS task identifier/);
+});
+
+test('an unreachable PBS is reported as an error, not as an empty inventory', async () => {
+  const previous = { ...config };
+  // Port 1 on loopback refuses connections.
+  Object.assign(config, { pbsUrl: 'https://127.0.0.1:1', pbsTokenId: 'nexus@pbs!test', pbsTokenSecret: 'unused' });
+  try { await assert.rejects(getPbsInventory(), /ECONNREFUSED/); }
+  finally { Object.assign(config, previous); }
+});
+
+test('the reason PBS gives for refusing a request reaches the operator', async t => {
+  // PBS answers errors with a plain-text body, unlike its JSON data.
+  const answers = {
+    '/api2/json/version': [200, '{"data":{"version":"4.1"}}'],
+    '/api2/json/config/datastore': [403, 'permission check failed'],
+    '/api2/json/config/verify': [502, '<html>Bad Gateway</html>'],
+  };
+  const server = http.createServer((req, res) => {
+    const [status, body] = answers[req.url] || [200, '{"data":[]}'];
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(body);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const previous = { ...config };
+  t.after(() => { Object.assign(config, previous); server.close(); });
+  Object.assign(config, { pbsUrl: 'https://pbs.invalid:8007', pbsTokenId: 'nexus@pbs!test', pbsTokenSecret: 'unused' });
+  t.mock.method(https, 'request', (target, options, onResponse) =>
+    http.request({ ...options, host: '127.0.0.1', port: server.address().port, path: target.pathname + target.search }, onResponse));
+
+  const { errors } = await getPbsInventory();
+  assert.equal(errors.datastores, 'PBS API error: permission check failed');
+  assert.equal(errors.verifyJobs, 'PBS returned non-JSON data (HTTP 502).');
 });

@@ -1,0 +1,26 @@
+import { vi } from 'vitest';
+
+/** An API answer that fails, the way the NEXUS server reports it. */
+export class Failure {
+  constructor(
+    public error: string,
+    public status = 502
+  ) {}
+}
+
+/** Answers fetch with the longest route contained in the URL. A route may be a value, a Failure, or a function returning either. */
+export function fakeApi(routes: Record<string, unknown>) {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input);
+    const key = Object.keys(routes)
+      .filter((k) => url.includes(k))
+      .sort((a, b) => b.length - a.length)[0];
+    const route = key === undefined ? new Failure(`No fake answer for ${url}`, 404) : routes[key];
+    const value = typeof route === 'function' ? route(url, init) : route;
+    const failed = value instanceof Failure;
+    return new Response(JSON.stringify(failed ? { error: value.error } : value), {
+      status: failed ? value.status : 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+}

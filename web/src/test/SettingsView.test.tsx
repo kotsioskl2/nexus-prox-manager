@@ -1,7 +1,9 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { SettingsView } from '../views/SettingsView';
+import type { StatusResponse } from '../types';
+import { Failure, fakeApi } from './fakeApi';
 
 describe('SettingsView', () => {
   it('renders Appearance Studio, runtime metadata, and Offline update badge when GitHub unreachable', async () => {
@@ -51,5 +53,47 @@ describe('SettingsView', () => {
     expect(await screen.findByText(/Offline · v2\.15\.0/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Import JSON/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Sign out others/i })).toBeInTheDocument();
+  });
+
+  function show(status: Partial<StatusResponse> | null, routes: Record<string, unknown>) {
+    const toast = vi.fn();
+    fakeApi({ '/api/update-check': { reachable: true, updateAvailable: false, currentVersion: '2.17.0', latestVersion: '2.17.0' }, ...routes });
+    render(<SettingsView status={status as StatusResponse | null} refreshIntervalMs={15000} onChangeRefreshInterval={() => {}} toast={toast} />);
+    return toast;
+  }
+
+  it('does not invent settings or keep "checking" when the server did not answer', async () => {
+    show(null, { '/api/update-check': new Failure('offline') });
+    expect(await screen.findByText('Check failed')).toBeInTheDocument();
+    expect(screen.queryByText(/CPU 90%/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Not configured')).not.toBeInTheDocument();
+    expect(screen.queryByText('Disabled')).not.toBeInTheDocument();
+    expect(screen.queryByText('Missing')).not.toBeInTheDocument();
+  });
+
+  it('reports diagnostics errors as errors', async () => {
+    const toast = show({}, { '/api/diagnostics': { summary: { total: 1, passed: 0, warnings: 0, errors: 1 }, checks: [] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run diagnostics' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Diagnostics found errors.', 'error'));
+  });
+
+  it.each([
+    [1, 'No other sessions were signed in. This browser stays signed in.'],
+    [3, 'Signed out 2 other sessions. This browser stays signed in.'],
+  ])('does not count this browser among the other devices (%i revoked)', async (revoked, message) => {
+    const toast = show({}, { '/api/auth/logout-all': { revoked } });
+    fireEvent.click(screen.getByRole('button', { name: /Sign out others/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(message));
+  });
+
+  it('says when an import skipped entries', async () => {
+    const toast = show({}, {
+      '/api/import-state': { summary: { bookmarks: { imported: 0, skipped: 2 }, backupPolicies: { imported: 0, skipped: 1 }, maintenanceWindows: { imported: 0, skipped: 0 } } },
+    });
+    const file = new File(['{}'], 'state.json', { type: 'application/json' });
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith('Imported 0 bookmarks, 0 policies, 0 windows. Skipped 3 (already here or not valid).', 'info')
+    );
   });
 });

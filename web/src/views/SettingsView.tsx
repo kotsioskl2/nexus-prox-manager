@@ -56,9 +56,10 @@ export function SettingsView({
   const [revoking, setRevoking] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [updateInfo, setUpdateInfo] = useState<{ currentVersion: string; latestVersion: string; updateAvailable: boolean; reachable: boolean; updateCommand: string } | null>(null);
+  const [updateCheckFailed, setUpdateCheckFailed] = useState(false);
 
   useEffect(() => {
-    api<any>('/api/update-check').then(setUpdateInfo).catch(() => {});
+    api<any>('/api/update-check').then(setUpdateInfo).catch(() => setUpdateCheckFailed(true));
   }, []);
 
   async function testConn() {
@@ -84,7 +85,8 @@ export function SettingsView({
     try {
       const res = await api<DiagnosticsResponse>('/api/diagnostics');
       setDiag(res);
-      toast(res.summary.errors ? 'Diagnostics found errors.' : 'Diagnostics completed.');
+      if (res.summary.errors) toast('Diagnostics found errors.', 'error');
+      else toast('Diagnostics completed.');
     } catch (err: any) {
       toast(err.message, 'error');
     } finally {
@@ -131,8 +133,13 @@ export function SettingsView({
         body: JSON.stringify(parsed),
       });
       const s = res?.summary || {};
+      const parts = [s.bookmarks, s.backupPolicies, s.maintenanceWindows];
+      const imported = parts.reduce((sum, part) => sum + (part?.imported || 0), 0);
+      const skipped = parts.reduce((sum, part) => sum + (part?.skipped || 0), 0);
       toast(
-        `Imported ${s.bookmarks?.imported || 0} bookmarks, ${s.backupPolicies?.imported || 0} policies, ${s.maintenanceWindows?.imported || 0} windows.`
+        `Imported ${s.bookmarks?.imported || 0} bookmarks, ${s.backupPolicies?.imported || 0} policies, ${s.maintenanceWindows?.imported || 0} windows.` +
+          (skipped ? ` Skipped ${skipped} (already here or not valid).` : ''),
+        imported ? 'success' : 'info'
       );
       onRefreshAll();
     } catch (err: any) {
@@ -155,7 +162,13 @@ export function SettingsView({
     setRevoking(true);
     try {
       const res = await api<any>('/api/auth/logout-all', { method: 'POST', body: '{}' });
-      toast(res.demo ? 'Demo: session revocation simulated.' : `Revoked ${res.revoked ?? 0} session(s). This browser stays signed in.`);
+      // The server's count includes this browser's own old session, which it replaces with a fresh one.
+      const others = Math.max(0, Number(res.revoked || 0) - 1);
+      toast(
+        res.demo
+          ? 'Demo: session revocation simulated.'
+          : `${others ? `Signed out ${others} other session${others === 1 ? '' : 's'}.` : 'No other sessions were signed in.'} This browser stays signed in.`
+      );
       onRefreshAll();
     } catch (err: any) {
       toast(err.message, 'error');
@@ -279,8 +292,8 @@ export function SettingsView({
             eyebrow="Connection"
             title="Proxmox VE & runtime"
             action={
-              <Badge tone={status?.demo ? 'amber' : status?.pveConfigured ? 'green' : 'red'}>
-                {status?.demo ? 'Demo' : status?.pveConfigured ? 'Configured' : 'Missing'}
+              <Badge tone={!status ? 'slate' : status.demo ? 'amber' : status.pveConfigured ? 'green' : 'red'}>
+                {!status ? 'Unknown' : status.demo ? 'Demo' : status.pveConfigured ? 'Configured' : 'Missing'}
               </Badge>
             }
           />
@@ -288,18 +301,18 @@ export function SettingsView({
             {[
               ['Mode', status?.mode || '—'],
               ['Proxmox Host', status?.host || '—'],
-              ['Timezone (TZ)', status?.timezone || 'UTC'],
-              ['Alert Thresholds', `CPU ${status?.alertCpuThreshold ?? 90}% · RAM ${status?.alertMemoryThreshold ?? 90}% · Disk ${status?.alertStorageThreshold ?? 90}%`],
+              ['Timezone (TZ)', status?.timezone || '—'],
+              ['Alert Thresholds', status && `CPU ${status.alertCpuThreshold}% · RAM ${status.alertMemoryThreshold}% · Disk ${status.alertStorageThreshold ?? '—'}%`],
               ['Active Sessions', status?.activeSessions !== undefined ? String(status.activeSessions) : '—'],
-              ['Docker Integration', status?.dockerConfigured ? 'Enabled' : 'Disabled'],
-              ['Backup Server (PBS)', status?.pbsConfigured ? 'Configured' : 'Not configured'],
-              ['Alert Webhook', status?.webhookConfigured ? `Configured (${status.webhookFormat || 'auto'})` : 'Not configured'],
-              ['Snapshot Rollback', status?.snapshotRollbackEnabled ? 'Enabled' : 'Disabled'],
-              ['Reverse Proxy Trust', status?.trustProxy ? 'Enabled' : 'Disabled'],
+              ['Docker Integration', status && (status.dockerConfigured ? 'Enabled' : 'Disabled')],
+              ['Backup Server (PBS)', status && (status.pbsConfigured ? 'Configured' : 'Not configured')],
+              ['Alert Webhook', status && (status.webhookConfigured ? `Configured (${status.webhookFormat || 'auto'})` : 'Not configured')],
+              ['Snapshot Rollback', status && (status.snapshotRollbackEnabled ? 'Enabled' : 'Disabled')],
+              ['Reverse Proxy Trust', status && (status.trustProxy ? 'Enabled' : 'Disabled')],
             ].map(([k, v]) => (
               <div key={String(k)} className="flex items-center justify-between py-2.5 gap-3 min-w-0">
                 <span className="text-[var(--text-muted)] shrink-0">{k}</span>
-                <strong className="font-mono text-xs text-[var(--text)] truncate max-w-[60%] text-right break-all">{v}</strong>
+                <strong className="font-mono text-xs text-[var(--text)] truncate max-w-[60%] text-right break-all">{v ?? '—'}</strong>
               </div>
             ))}
           </div>
@@ -414,7 +427,9 @@ export function SettingsView({
                 }
               >
                 {!updateInfo
-                  ? 'Checking…'
+                  ? updateCheckFailed
+                    ? 'Check failed'
+                    : 'Checking…'
                   : updateInfo.updateAvailable
                   ? `Update: v${updateInfo.latestVersion}`
                   : updateInfo.reachable

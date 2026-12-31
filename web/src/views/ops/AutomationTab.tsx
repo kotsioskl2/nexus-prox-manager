@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Bell, Calendar, Check, CheckCircle2, Clock, Moon, Pause, Play, Trash2, X } from 'lucide-react';
 import { api } from '../../lib/api';
-import { cn, formatDateTime, formatDays } from '../../lib/format';
+import { cn, formatDateTime, formatDays, isTemplate, taskTone, type TaskTone } from '../../lib/format';
 import { Badge, Button, Card, CardHeader, EmptyState, Field } from '../../components/ui';
-import type { AutomationResponse, ConfirmOptions, ProxmoxResource, StatusResponse } from '../../types';
+import type { AutomationPolicy, AutomationResponse, ConfirmOptions, ProxmoxResource, StatusResponse } from '../../types';
 
 const DAY_LABELS = [
   { d: 1, label: 'Mon' },
@@ -15,12 +15,87 @@ const DAY_LABELS = [
   { d: 0, label: 'Sun' },
 ];
 
+const guestKey = (g: ProxmoxResource) => `${g.type}:${g.node}:${g.vmid}`;
+
+/** Wall-clock time right now in a timezone (this device's when omitted); '' when the name is not a real timezone. */
+function clockIn(timeZone?: string): string {
+  try {
+    return new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit', timeZone }).format(new Date());
+  } catch {
+    return '';
+  }
+}
+
+/** "accepted" only means Proxmox queued the backup, so ask Proxmox how that task really ended. */
+function LastRun({ policy, refreshKey }: { policy: AutomationPolicy; refreshKey: number }) {
+  const { node, lastTask, lastResult, lastRunAt } = policy;
+  const [outcome, setOutcome] = useState('');
+
+  useEffect(() => {
+    setOutcome('');
+    if (lastResult !== 'accepted' || !lastTask) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const check = () => {
+      api<any>(`/api/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(lastTask)}`)
+        .then((res) => {
+          if (cancelled) return;
+          const running = res.status?.status === 'running';
+          setOutcome(running ? 'running' : String(res.status?.exitstatus || 'unknown'));
+          if (running) timer = window.setTimeout(check, 10000);
+        })
+        .catch(() => {
+          if (!cancelled) setOutcome('unknown');
+        });
+    };
+    check();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [node, lastTask, lastResult, refreshKey]);
+
+  if (!lastResult) return null;
+  let tone: 'slate' | TaskTone = 'slate';
+  let label = lastResult;
+  let detail = '';
+  if (lastResult.startsWith('failed')) {
+    tone = 'red';
+    label = 'Failed to start';
+    detail = lastResult.replace(/^failed:\s*/, '');
+  } else if (lastResult === 'running') {
+    tone = 'cyan';
+    label = 'Starting';
+  } else if (lastResult === 'accepted') {
+    if (!lastTask || outcome === 'unknown') {
+      label = 'Result unknown';
+      detail = 'the backup was started, but Proxmox did not return its result';
+    } else if (!outcome) {
+      label = 'Checking result…';
+    } else {
+      tone = taskTone(outcome);
+      label = tone === 'cyan' ? 'Running' : tone === 'green' ? 'OK' : tone === 'amber' ? 'Finished with warnings' : 'Failed';
+      detail = tone === 'amber' || tone === 'red' ? outcome : '';
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-soft)] mt-1.5">
+      <Badge tone={tone}>{label}</Badge>
+      <span>
+        Last run {formatDateTime(lastRunAt)}
+        {detail && ` · ${detail}`}
+      </span>
+    </div>
+  );
+}
+
 export function AutomationTab({
   status,
   automation,
   guests,
   storages,
   primaryNode,
+  refreshKey = 0,
   onReload,
   toast,
   confirm,
@@ -30,12 +105,23 @@ export function AutomationTab({
   guests: ProxmoxResource[];
   storages: ProxmoxResource[];
   primaryNode: string;
+  refreshKey?: number;
   onReload: () => void;
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
 }) {
-  const defaultGuestKey = guests[0] ? `${guests[0].type}:${guests[0].node}:${guests[0].vmid}` : '';
-  const defaultStorage = storages.find((s) => s.storage === 'local')?.storage || storages[0]?.storage || '';
+  const defaultGuest = guests.find((g) => !isTemplate(g)) || guests[0];
+  const defaultGuestKey = defaultGuest ? guestKey(defaultGuest) : '';
+  // A schedule on storage that cannot hold backups would be saved fine and then fail every night.
+  const markedForBackup = storages.filter((s) => !s.content || s.content.split(',').some((v) => v.trim() === 'backup'));
+  // Same fallback as the manual backup form.
+  const backupStorages = markedForBackup.length ? markedForBackup : storages;
+  const defaultStorage = backupStorages.find((s) => s.storage === 'local')?.storage || backupStorages[0]?.storage || '';
+  // Node falls back to UTC when TZ is not a real timezone name.
+  const timezone = status?.timezone || '';
+  const zone = timezone && !clockIn(timezone) ? 'UTC' : timezone;
+  const zoneClock = zone ? clockIn(zone) : '';
+  const deviceClock = clockIn();
 
   const [autoGuest, setAutoGuest] = useState(defaultGuestKey);
   const [autoStorage, setAutoStorage] = useState(defaultStorage);
@@ -50,9 +136,10 @@ export function AutomationTab({
   const [mwNotes, setMwNotes] = useState('');
 
   useEffect(() => {
-    if (!autoGuest && defaultGuestKey) setAutoGuest(defaultGuestKey);
-    if (!autoStorage && defaultStorage) setAutoStorage(defaultStorage);
-  }, [defaultGuestKey, defaultStorage]);
+    // A choice that is gone must be replaced too: the dropdown would show the first guest while the form still sent the old one.
+    if (!guests.some((g) => guestKey(g) === autoGuest)) setAutoGuest(defaultGuestKey);
+    if (!backupStorages.some((s) => s.storage === autoStorage)) setAutoStorage(defaultStorage);
+  }, [guests, storages, autoGuest, autoStorage]);
 
   function toggleDay(day: number) {
     setAutoDays((prev) => (prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]));
@@ -76,7 +163,7 @@ export function AutomationTab({
 
   async function savePolicy(e: React.FormEvent) {
     e.preventDefault();
-    if (!guests.length || !storages.length || !autoGuest || !autoStorage) return;
+    if (!autoGuest || !autoStorage) return;
     if (!autoDays.length) {
       toast('Pick at least one weekday.', 'error');
       return;
@@ -202,7 +289,13 @@ export function AutomationTab({
         <CardHeader
           eyebrow="Scheduled Backups"
           title="Automatic backup policies"
-          description="Tap a preset or pick days manually — schedules run using the Docker LXC timezone."
+          description={
+            zone
+              ? `Schedules run in ${zone} time, where it is ${zoneClock} now${zoneClock === deviceClock ? '' : ` (this device: ${deviceClock})`}. ${
+                  zone === timezone ? 'Set by TZ in the NEXUS .env file.' : `TZ in the NEXUS .env file is "${timezone}", which is not a valid timezone.`
+                }`
+              : 'Schedules follow TZ in the NEXUS .env file, which may differ from this device.'
+          }
           action={
             status?.webhookConfigured ? (
               <div className="flex items-center gap-2">
@@ -239,20 +332,20 @@ export function AutomationTab({
             <Field label="Guest">
               <select className="nexus-input" value={autoGuest} onChange={(e) => setAutoGuest(e.target.value)} required>
                 {guests.map((g) => (
-                  <option key={g.id || `${g.type}:${g.node}:${g.vmid}`} value={`${g.type}:${g.node}:${g.vmid}`}>
-                    {g.name || `${g.type.toUpperCase()} ${g.vmid}`} ({g.vmid})
+                  <option key={g.id || guestKey(g)} value={guestKey(g)}>
+                    {g.name || `${g.type.toUpperCase()} ${g.vmid}`} ({g.vmid}){isTemplate(g) ? ' · template' : ''}
                   </option>
                 ))}
               </select>
             </Field>
             <Field label="Storage">
               <select className="nexus-input" value={autoStorage} onChange={(e) => setAutoStorage(e.target.value)} required>
-                {storages.map((s) => (
+                {backupStorages.map((s) => (
                   <option key={s.storage} value={s.storage}>{s.storage}</option>
                 ))}
               </select>
             </Field>
-            <Field label="Time (LXC local)">
+            <Field label={`Time (${zone || 'NEXUS server'})`}>
               <input className="nexus-input" type="time" value={autoTime} onChange={(e) => setAutoTime(e.target.value)} required />
             </Field>
             <Field label="Label">
@@ -265,7 +358,7 @@ export function AutomationTab({
               </select>
             </Field>
             <div className="flex items-end">
-              <Button type="submit" variant="primary" disabled={!guests.length || !storages.length} className="w-full">
+              <Button type="submit" variant="primary" disabled={!autoGuest || !autoStorage} className="w-full">
                 <Clock className="w-4 h-4" /> Save schedule
               </Button>
             </div>
@@ -302,23 +395,11 @@ export function AutomationTab({
                   <div className="flex flex-wrap items-center gap-2">
                     <strong className="text-sm text-[var(--text)]">{p.label || `Guest ${p.vmid}`}</strong>
                     <Badge tone={p.enabled ? 'green' : 'slate'}>{p.enabled ? 'Active' : 'Paused'}</Badge>
-                    {p.lastResult && (
-                      <Badge
-                        tone={
-                          p.lastResult === 'accepted' || p.lastResult === 'simulated'
-                            ? 'green'
-                            : p.lastResult === 'running'
-                            ? 'cyan'
-                            : 'red'
-                        }
-                      >
-                        {p.lastResult}
-                      </Badge>
-                    )}
                   </div>
                   <div className="text-xs text-[var(--text-muted)] mt-0.5">
-                    {(p.type || 'qemu').toUpperCase()} {p.vmid} → {p.storage} · {p.time} · {formatDays(p.days)}
+                    {(p.type || 'qemu').toUpperCase()} {p.vmid} → {p.storage} · {p.time} {zone} · {formatDays(p.days)}
                   </div>
+                  <LastRun policy={p} refreshKey={refreshKey} />
                 </div>
                 <div className="flex items-center gap-2">
                   <Button size="sm" variant="secondary" onClick={() => togglePolicy(p.id, p.enabled)}>
@@ -332,7 +413,11 @@ export function AutomationTab({
               </div>
             ))
           ) : (
-            <p className="text-xs text-[var(--text-muted)]">No backup schedules yet — tap a preset above to get started.</p>
+            <p className="text-xs text-[var(--text-muted)]">
+              {automation
+                ? 'No backup schedules yet — tap a preset above to get started.'
+                : 'Saved schedules have not loaded. Press Refresh to try again.'}
+            </p>
           )}
         </div>
       </Card>
@@ -360,7 +445,7 @@ export function AutomationTab({
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card>
-          <CardHeader eyebrow="Alert Centre" title="Threshold alerts" action={<Badge tone={activeAlerts.length ? 'red' : 'green'}>{activeAlerts.length} active</Badge>} />
+          <CardHeader eyebrow="Alert Centre" title="Threshold alerts" action={automation && <Badge tone={activeAlerts.length ? 'red' : 'green'}>{activeAlerts.length} active</Badge>} />
           {automation?.alerts?.length ? (
             <div className="space-y-2 max-h-80 overflow-y-auto">
               {automation.alerts.slice(0, 20).map((a: any) => (
@@ -381,13 +466,23 @@ export function AutomationTab({
                 </div>
               ))}
             </div>
-          ) : (
+          ) : automation ? (
             <EmptyState title="All quiet" description="No threshold alerts triggered." />
+          ) : (
+            <EmptyState title="Alerts have not loaded" description="Press Refresh to try again." />
           )}
         </Card>
 
         <Card>
-          <CardHeader eyebrow="Planner" title="Maintenance windows" description="Reminders only — never shuts down your host automatically." />
+          <CardHeader
+            eyebrow="Planner"
+            title="Maintenance windows"
+            description={
+              status?.webhookConfigured
+                ? 'Reminders only — never shuts down your host automatically.'
+                : 'Notes only — no reminder is sent until a webhook is set, and your host is never shut down automatically.'
+            }
+          />
           <form onSubmit={saveWindow} className="grid grid-cols-2 gap-2.5 mb-3">
             <input className="nexus-input col-span-2" placeholder="Window label (e.g. Host updates)" value={mwLabel} onChange={(e) => setMwLabel(e.target.value)} required />
             <input className="nexus-input" type="datetime-local" value={mwStart} onChange={(e) => setMwStart(e.target.value)} required />

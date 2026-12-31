@@ -17,7 +17,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { cn, isRunning } from '../lib/format';
+import { cn, isRunning, isTemplate } from '../lib/format';
 import type { Bookmark, DockerContainer, OpsTab, ProxmoxResource, ViewId } from '../types';
 
 interface PaletteItem {
@@ -83,7 +83,7 @@ export function CommandPalette({
         id: `g-${r.type}-${r.vmid}`,
         group: 'Proxmox Guests',
         label: r.name || `${r.type.toUpperCase()} ${r.vmid}`,
-        hint: `${r.type.toUpperCase()} ${r.vmid} · ${r.status || 'unknown'}`,
+        hint: `${r.type.toUpperCase()} ${r.vmid} · ${isTemplate(r) ? 'template' : r.status || 'unknown'}`,
         icon: <Server className="w-4 h-4" />,
         run: () => onOpenGuest(r, 'summary'),
       }));
@@ -97,7 +97,8 @@ export function CommandPalette({
         icon: <Terminal className="w-4 h-4" />,
         run: () => onOpenGuest(r, 'console'),
       }));
-    const containers: PaletteItem[] = dockerContainers.slice(0, 20).map((c) => ({
+    // The first 20 keep the unfiltered list short; a search has to cover every container.
+    const containers: PaletteItem[] = (query.trim() ? dockerContainers : dockerContainers.slice(0, 20)).map((c) => ({
       id: `d-${c.id}`,
       group: 'Docker Containers',
       label: c.name,

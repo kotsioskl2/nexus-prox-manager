@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Shield } from 'lucide-react';
 import { api } from '../../lib/api';
-import { formatBytes, formatDateTime, pct } from '../../lib/format';
+import { formatBytes, formatDateTime, formatTimeAgo, pct, taskTone } from '../../lib/format';
 import { Badge, Button, Card, CardHeader, Drawer, EmptyState, Field, Meter } from '../../components/ui';
 import { TaskMonitor } from '../../components/TaskMonitor';
 import type { ConfirmOptions, ProxmoxResource } from '../../types';
@@ -15,6 +15,7 @@ export function PbsTab({
   loading = false,
   error = '',
   nodes,
+  primaryNode = '',
   storages,
   toast,
   confirm,
@@ -23,6 +24,7 @@ export function PbsTab({
   loading?: boolean;
   error?: string;
   nodes: string[];
+  primaryNode?: string;
   storages: ProxmoxResource[];
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
@@ -30,15 +32,16 @@ export function PbsTab({
   const [taskLog, setTaskLog] = useState<{ title: string; lines: string[]; status: string; loading?: boolean } | null>(null);
   const taskTokenRef = useRef(0);
   const [snapKey, setSnapKey] = useState('');
-  const [destNode, setDestNode] = useState(nodes[0] || '');
+  const defaultNode = primaryNode || nodes[0] || '';
+  const [destNode, setDestNode] = useState(defaultNode);
   const [newVmid, setNewVmid] = useState('');
   const [targetStorage, setTargetStorage] = useState('');
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [activeTask, setActiveTask] = useState<{ node: string; upid: string; title: string } | null>(null);
 
   useEffect(() => {
-    if (!destNode && nodes[0]) setDestNode(nodes[0]);
-  }, [destNode, nodes]);
+    if (!destNode && defaultNode) setDestNode(defaultNode);
+  }, [destNode, defaultNode]);
 
   const snapshots: any[] = Array.isArray(pbs?.snapshots) ? pbs.snapshots : [];
   const tasks: any[] = Array.isArray(pbs?.tasks) ? pbs.tasks : [];
@@ -99,7 +102,7 @@ export function PbsTab({
         : [];
       setTaskLog({
         title: upid,
-        lines,
+        lines: res.errors?.log ? [`Could not load the log: ${res.errors.log}`] : lines,
         status: res.exitStatus || res.status || 'unknown',
         loading: false,
       });
@@ -136,7 +139,7 @@ export function PbsTab({
       const restoreRes = await api<any>('/api/pbs/restore', {
         method: 'POST',
         body: JSON.stringify({
-          node: destNode || nodes[0],
+          node: destNode || defaultNode,
           store: snap.store,
           backupType: snap.backupType,
           backupId: snap.backupId,
@@ -148,7 +151,7 @@ export function PbsTab({
         }),
       });
       if (restoreRes.task) {
-        setActiveTask({ node: restoreRes.node || destNode || nodes[0], upid: restoreRes.task, title: `PBS restore → guest ${id}` });
+        setActiveTask({ node: restoreRes.node || destNode || defaultNode, upid: restoreRes.task, title: `PBS restore → guest ${id}` });
       }
       toast(`PBS restore task accepted for guest ${id}.`);
       setNewVmid('');
@@ -159,37 +162,81 @@ export function PbsTab({
     }
   }
 
+  // PBS answers each part separately, and hides what the token may not see instead of failing.
+  const datastores: any[] = Array.isArray(pbs.datastores) ? pbs.datastores : [];
+  const snapshotErrors = [
+    pbs.errors?.datastores,
+    ...Object.entries(pbs.errors?.datastoreDetails || {}).map(([store, message]) => `${store}: ${message}`),
+  ].filter(Boolean);
+  const countState = (state: string) => snapshots.filter((s) => String(s.verification?.state || s.verification || 'unverified') === state).length;
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {(pbs.datastores || []).map((ds: any) => {
+        {datastores.map((ds: any) => {
+          const known = Number(ds.total) > 0 && ds.used !== null && ds.used !== undefined;
           const p = pct(ds.used, ds.total);
           return (
             <Card key={ds.store || ds.name}>
               <div className="flex items-center justify-between mb-2">
                 <strong className="text-sm text-[var(--text)]">{ds.store || ds.name}</strong>
-                <Badge tone={p >= 85 ? 'red' : p >= 70 ? 'amber' : 'green'}>{Math.round(p)}%</Badge>
+                <Badge tone={!known ? 'red' : p >= 85 ? 'red' : p >= 70 ? 'amber' : 'green'}>
+                  {known ? `${Math.round(p)}%` : 'Unavailable'}
+                </Badge>
               </div>
-              <Meter value={p} tone="cyan" />
+              {known && <Meter value={p} tone="cyan" />}
               <div className="text-xs text-[var(--text-muted)] mt-2 tabular-nums">
-                {formatBytes(ds.used)} / {formatBytes(ds.total)}
+                {known ? `${formatBytes(ds.used)} / ${formatBytes(ds.total)}` : 'Capacity not reported'}
               </div>
+              {ds.errors && <div className="text-xs text-rose-300 mt-1 break-words">{ds.errors}</div>}
             </Card>
           );
         })}
+        {!datastores.length && (
+          <Card className="md:col-span-2 lg:col-span-3">
+            {pbs.errors?.datastores ? (
+              <EmptyState icon={<Shield className="w-6 h-6 text-rose-400" />} title="Could not read datastores" description={pbs.errors.datastores} />
+            ) : (
+              <EmptyState title="No datastores visible" description="PBS listed none for this token: either none exist, or the token lacks the Datastore.Audit permission." />
+            )}
+          </Card>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card>
-          <CardHeader eyebrow="Snapshots" title="Verification status" />
+          <CardHeader
+            eyebrow="Snapshots"
+            title="Verification status"
+            description={
+              snapshots.length
+                ? `Newest ${Math.min(25, snapshots.length)} listed. The counts cover up to 250 per datastore, root namespace only.`
+                : undefined
+            }
+            action={
+              snapshots.length ? (
+                <>
+                  <Badge tone="green">{countState('verified')} verified</Badge>
+                  <Badge tone="amber">{countState('unverified')} unverified</Badge>
+                  <Badge tone={countState('failed') ? 'red' : 'slate'}>{countState('failed')} failed</Badge>
+                </>
+              ) : undefined
+            }
+          />
           <div className="space-y-2 max-h-72 overflow-y-auto">
+            {!snapshots.length &&
+              (snapshotErrors.length ? (
+                <EmptyState icon={<Shield className="w-6 h-6 text-rose-400" />} title="Could not read snapshots" description={snapshotErrors.join(' · ')} />
+              ) : (
+                <EmptyState title="No snapshots visible" description="PBS listed none in the root namespace of these datastores." />
+              ))}
             {snapshots.slice(0, 25).map((s: any) => {
               const vState = String(s.verification?.state || s.verification || 'unverified');
               return (
                 <div key={snapshotId(s)} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
                   <div className="min-w-0">
                     <div className="font-mono text-[var(--text)] truncate">{s.backupType}/{s.backupId}</div>
-                    <div className="text-[var(--text-soft)]">{s.store} · {formatDateTime(s.backupTime)}</div>
+                    <div className="text-[var(--text-soft)]">{s.store} · {formatDateTime(s.backupTime)} · {formatTimeAgo(s.backupTime)}</div>
                   </div>
                   <Badge tone={vState === 'verified' || vState === 'ok' ? 'green' : vState === 'failed' ? 'red' : 'amber'}>
                     {vState}
@@ -203,6 +250,12 @@ export function PbsTab({
         <Card>
           <CardHeader eyebrow="Recent PBS Tasks" title="Backup & verify history" />
           <div className="space-y-2 max-h-72 overflow-y-auto">
+            {!tasks.length &&
+              (pbs.errors?.tasks ? (
+                <EmptyState icon={<Shield className="w-6 h-6 text-rose-400" />} title="Could not read PBS tasks" description={pbs.errors.tasks} />
+              ) : (
+                <EmptyState title="No backup or verify tasks visible" description="None among the latest 100 PBS tasks this token may see." />
+              ))}
             {tasks.slice(0, 20).map((t: any, i: number) => (
               <button
                 key={t.upid || i}
@@ -214,7 +267,7 @@ export function PbsTab({
                   <div className="font-medium text-[var(--text)] truncate">{t.workerType || t.type || 'task'}</div>
                   <div className="text-[var(--text-soft)]">{formatDateTime(t.startTime || t.starttime)}</div>
                 </div>
-                <Badge tone={t.status === 'OK' ? 'green' : 'amber'}>{t.status || '—'}</Badge>
+                <Badge tone={taskTone(t.status)}>{t.status || '—'}</Badge>
               </button>
             ))}
           </div>
@@ -232,14 +285,14 @@ export function PbsTab({
                 const id = snapshotId(s);
                 return (
                   <option key={id} value={id}>
-                    {s.store}: {s.backupType}/{s.backupId} ({vState})
+                    {s.store}: {s.backupType}/{s.backupId} · {formatDateTime(s.backupTime)}, {formatTimeAgo(s.backupTime)} ({vState})
                   </option>
                 );
               })}
             </select>
           </Field>
           <Field label="Node">
-            <select className="nexus-input" value={destNode || nodes[0] || ''} onChange={(e) => setDestNode(e.target.value)}>
+            <select className="nexus-input" value={destNode || defaultNode} onChange={(e) => setDestNode(e.target.value)}>
               {nodes.map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
           </Field>
@@ -277,7 +330,7 @@ export function PbsTab({
         title={taskLog?.title || ''}
       >
         <div className="space-y-3">
-          <Badge tone={taskLog?.status === 'OK' ? 'green' : taskLog?.status === 'loading' ? 'cyan' : taskLog?.status === 'error' ? 'red' : 'amber'}>
+          <Badge tone={taskLog?.loading ? 'cyan' : taskLog?.status === 'unknown' ? 'slate' : taskTone(taskLog?.status)}>
             {taskLog?.loading ? 'Loading…' : taskLog?.status}
           </Badge>
           <pre className="dark-surface p-4 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 max-h-[65vh] overflow-auto whitespace-pre-wrap">

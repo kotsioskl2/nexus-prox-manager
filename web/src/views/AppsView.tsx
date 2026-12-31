@@ -59,7 +59,10 @@ export function AppsView({
   const suggestions = dockerContainers
     .filter((c) => String(c.state || '').toLowerCase() === 'running' && Array.isArray(c.ports))
     .flatMap((c) => {
-      const tcpPorts = (c.ports || []).filter((p: any) => p.publicPort && (!p.type || String(p.type).toLowerCase() === 'tcp'));
+      // A port bound to loopback only answers on the Docker host itself, so its link would never open from here.
+      const tcpPorts = (c.ports || []).filter(
+        (p: any) => p.publicPort && (!p.type || String(p.type).toLowerCase() === 'tcp') && !/^(127\.|::1$)/.test(String(p.ip || ''))
+      );
       if (!tcpPorts.length) return [];
       const first = tcpPorts[0] as any;
       const suggestedUrl = `http://${lanHost}:${first.publicPort}`;
@@ -201,7 +204,7 @@ export function AppsView({
                 <div className="w-11 h-11 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center accent-text">
                   <Gamepad2 className="w-5 h-5" />
                 </div>
-                <Badge tone="green">Connected</Badge>
+                <Badge tone="slate">Shortcut</Badge>
               </div>
               <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-soft)]">Existing Project</div>
               <h2 className="text-lg font-bold text-[var(--text)] mt-0.5">Game Manager</h2>
