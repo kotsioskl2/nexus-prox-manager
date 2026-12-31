@@ -381,6 +381,7 @@ export function normalizeNetworkInventory(items) {
     const vlanAwareValue = item.bridge_vlan_aware ?? item.vlan_aware ?? false;
     const vlanAware = vlanAwareValue === true || vlanAwareValue === 1 || vlanAwareValue === '1' || String(vlanAwareValue).toLowerCase() === 'yes';
     const vlanIds = String(item.bridge_vids || '').trim();
+    const vlanId = Number(item['vlan-id'] ?? item.vlanid ?? item.tag);
     return {
       iface: String(item.iface || item.name || 'unknown'),
       type: String(item.type || 'unknown'),
@@ -397,7 +398,7 @@ export function normalizeNetworkInventory(items) {
       bridgePorts: splitList(item.bridge_ports),
       vlanAware,
       vlanIds,
-      vlanId: Number.isInteger(Number(item.vlanid ?? item.tag)) && Number(item.vlanid ?? item.tag) > 0 ? Number(item.vlanid ?? item.tag) : null,
+      vlanId: Number.isInteger(vlanId) && vlanId > 0 ? vlanId : null,
       bondMode: String(item.bond_mode || item.mode || ''),
       bondSlaves: splitList(item.slaves || item.bond_slaves),
       comments: String(item.comments || item.comment || ''),

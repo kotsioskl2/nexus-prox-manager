@@ -92,6 +92,12 @@ test('provisioning capacity leaves out templates, which never use CPU or memory'
   assert.equal(capacity.configuredGuests, 1);
 });
 
+test('network inventory reads the VLAN number from the vlan-id field Proxmox returns', () => {
+  const [vlan, plain] = normalizeNetworkInventory([{ iface: 'eno1.20', type: 'vlan', 'vlan-id': '20', 'vlan-raw-device': 'eno1' }, { iface: 'vmbr0', type: 'bridge' }]);
+  assert.equal(vlan.vlanId, 20);
+  assert.equal(plain.vlanId, null);
+});
+
 test('network inventory preserves unknown active state instead of reporting a false DOWN status', () => {
   const [item] = normalizeNetworkInventory([{ iface: 'vmbr9', type: 'bridge' }]);
   assert.equal(item.active, null);
