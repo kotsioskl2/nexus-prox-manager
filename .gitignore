@@ -4,6 +4,8 @@
 *.log
 .DS_Store
 node_modules/
+web/node_modules/
+web/dist/
 coverage/
 release-evidence/
 dist/

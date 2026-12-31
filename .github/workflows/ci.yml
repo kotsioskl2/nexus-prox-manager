@@ -21,3 +21,9 @@ jobs:
         run: bash -n install.sh quick-install.sh run.sh setup-live.sh publish-github.sh deploy-to-lxc.sh scripts/release-check.sh
       - name: Test suite
         run: npm test
+      - name: Build React UI
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build

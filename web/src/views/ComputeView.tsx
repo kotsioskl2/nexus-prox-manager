@@ -1,0 +1,728 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Box,
+  Copy,
+  Camera,
+  Play,
+  Plus,
+  Power,
+  RotateCcw,
+  Search,
+  Server,
+  Terminal,
+} from 'lucide-react';
+import { api } from '../lib/api';
+import { cn, formatBytes, formatDuration, isRunning, pct } from '../lib/format';
+import { CpuMemoryChart } from '../components/Charts';
+import { GuestTerminal, QemuVncConsole } from '../components/GuestConsole';
+import { Badge, Button, Card, Drawer, EmptyState, Field, Meter, SubTabs } from '../components/ui';
+import type { ConfirmOptions, OverviewResponse, ProxmoxResource, RrdSample, StatusResponse } from '../types';
+
+export function ComputeView({
+  status,
+  overview,
+  selectedGuest,
+  onSelectGuest,
+  onRefresh,
+  toast,
+  confirm,
+}: {
+  status: StatusResponse | null;
+  overview: OverviewResponse | null;
+  selectedGuest: ProxmoxResource | null;
+  onSelectGuest: (guest: ProxmoxResource | null) => void;
+  onRefresh: () => void;
+  toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+  confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
+}) {
+  const [filter, setFilter] = useState<'all' | 'qemu' | 'lxc' | 'running' | 'stopped'>('all');
+  const [query, setQuery] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const allGuests = (overview?.resources || []).filter((r) => r.type === 'qemu' || r.type === 'lxc');
+  const filtered = allGuests.filter((g) => {
+    if (filter === 'qemu' && g.type !== 'qemu') return false;
+    if (filter === 'lxc' && g.type !== 'lxc') return false;
+    if (filter === 'running' && !isRunning(g.status)) return false;
+    if (filter === 'stopped' && isRunning(g.status)) return false;
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(g.name || '').toLowerCase().includes(q) ||
+      String(g.vmid || '').includes(q) ||
+      String(g.node || '').toLowerCase().includes(q)
+    );
+  });
+
+  async function powerAction(guest: ProxmoxResource, action: 'start' | 'shutdown' | 'reboot') {
+    const label = action === 'start' ? 'Start' : action === 'reboot' ? 'Reboot' : 'Shut down';
+    const name = guest.name || `${guest.type.toUpperCase()} ${guest.vmid}`;
+    const ok = await confirm({
+      title: `${label} ${name}?`,
+      message: `Send a ${action} request for ${guest.type.toUpperCase()} ${guest.vmid} on node ${guest.node}.`,
+      confirmLabel: label,
+      tone: action === 'start' ? 'primary' : action === 'reboot' ? 'amber' : 'danger',
+    });
+    if (!ok) return;
+    try {
+      const res = await api(
+        `/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/${action}`,
+        { method: 'POST', body: '{}' }
+      );
+      toast(res.demo ? `Demo: ${action} simulated.` : `${label} accepted by Proxmox.`);
+      onRefresh();
+    } catch (err: any) {
+      toast(err.message, 'error');
+    }
+  }
+
+  return (
+    <div className="space-y-6 animate-in">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-cyan-400 mb-1">
+            Virtualization
+          </div>
+          <h1 className="text-3xl font-bold tracking-tight">
+            VMs &amp; Containers<span className="text-cyan-400">.</span>
+          </h1>
+          <p className="text-sm text-[var(--text-muted)] mt-1">
+            Click any guest to inspect configuration, live charts, console, snapshots, or clone it.
+          </p>
+        </div>
+        <Button variant="primary" onClick={() => setCreateOpen(true)}>
+          <Plus className="w-4 h-4" /> Create guest
+        </Button>
+      </div>
+
+      {/* Filters & Search */}
+      <div className="flex flex-col md:flex-row gap-3 md:items-center justify-between">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
+          {(
+            [
+              ['all', `All (${allGuests.length})`],
+              ['qemu', `VMs (${allGuests.filter((g) => g.type === 'qemu').length})`],
+              ['lxc', `LXCs (${allGuests.filter((g) => g.type === 'lxc').length})`],
+              ['running', 'Running'],
+              ['stopped', 'Stopped'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setFilter(id)}
+              className={cn(
+                'shrink-0 px-3.5 py-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer',
+                filter === id
+                  ? 'bg-cyan-400/14 border-cyan-400/35 text-cyan-300'
+                  : 'bg-[var(--panel)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="relative md:w-72">
+          <Search className="w-4 h-4 text-[var(--text-soft)] absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search name, ID, or node…"
+            className="nexus-input !pl-9 !min-h-[38px]"
+          />
+        </div>
+      </div>
+
+      {/* Guest Grid */}
+      {filtered.length ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {filtered.map((g) => {
+            const running = isRunning(g.status);
+            const cpu = Math.min(100, Math.round(Number(g.cpu || 0) * 100));
+            const ram = pct(g.mem, g.maxmem);
+            const disk = pct(g.disk, g.maxdisk);
+            return (
+              <Card key={g.id} className="flex flex-col gap-4 hover:border-cyan-400/35 transition-all">
+                <button
+                  type="button"
+                  onClick={() => onSelectGuest(g)}
+                  className="text-left flex items-start justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={cn(
+                        'w-10 h-10 rounded-xl flex items-center justify-center border shrink-0',
+                        running
+                          ? 'bg-cyan-400/10 border-cyan-400/25 text-cyan-300'
+                          : 'bg-slate-500/10 border-[var(--border)] text-[var(--text-soft)]'
+                      )}
+                    >
+                      {g.type === 'qemu' ? <Server className="w-5 h-5" /> : <Box className="w-5 h-5" />}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-base font-semibold text-[var(--text)] truncate">
+                        {g.name || `${g.type.toUpperCase()} ${g.vmid}`}
+                      </div>
+                      <div className="font-mono text-[11px] text-[var(--text-soft)]">
+                        {g.type.toUpperCase()} {g.vmid} · {g.node}
+                        {running && g.uptime ? ` · ${formatDuration(g.uptime)}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <Badge tone={running ? 'green' : 'slate'}>{running ? 'Running' : g.status || 'Stopped'}</Badge>
+                </button>
+
+                <div className="grid grid-cols-3 gap-3 text-xs tabular-nums">
+                  <div>
+                    <div className="text-[var(--text-soft)] mb-1">CPU {cpu}%</div>
+                    <Meter value={cpu} tone="cyan" />
+                  </div>
+                  <div>
+                    <div className="text-[var(--text-soft)] mb-1">RAM {Math.round(ram)}%</div>
+                    <Meter value={ram} tone="green" />
+                  </div>
+                  <div>
+                    <div className="text-[var(--text-soft)] mb-1">Disk {Math.round(disk)}%</div>
+                    <Meter value={disk} tone="amber" />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-3 border-t border-[var(--border)]">
+                  {running ? (
+                    <>
+                      <Button size="sm" variant="secondary" className="flex-1" onClick={() => powerAction(g, 'reboot')}>
+                        <RotateCcw className="w-3.5 h-3.5" /> Reboot
+                      </Button>
+                      <Button size="sm" variant="secondary" className="flex-1" onClick={() => powerAction(g, 'shutdown')}>
+                        <Power className="w-3.5 h-3.5" /> Stop
+                      </Button>
+                    </>
+                  ) : (
+                    <Button size="sm" variant="primary" className="flex-1" onClick={() => powerAction(g, 'start')}>
+                      <Play className="w-3.5 h-3.5" /> Start
+                    </Button>
+                  )}
+                  <Button size="sm" variant="ghost" onClick={() => onSelectGuest(g)} title="Open details & console">
+                    <Terminal className="w-4 h-4" /> Details
+                  </Button>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      ) : (
+        <EmptyState
+          icon={<Server className="w-7 h-7" />}
+          title="No matching guests"
+          description="Try clearing the search or filter, or create a new VM or LXC container."
+        />
+      )}
+
+      {/* Guest Detail Drawer */}
+      <GuestDetailDrawer
+        guest={selectedGuest}
+        snapshotRollbackEnabled={Boolean(status?.snapshotRollbackEnabled)}
+        onClose={() => onSelectGuest(null)}
+        onRefresh={onRefresh}
+        toast={toast}
+        confirm={confirm}
+      />
+
+      {/* Create Guest Drawer */}
+      <CreateGuestDrawer
+        open={createOpen}
+        nodes={(overview?.nodes || []).map((n) => n.node)}
+        onClose={() => setCreateOpen(false)}
+        onCreated={() => {
+          setCreateOpen(false);
+          onRefresh();
+        }}
+        toast={toast}
+        confirm={confirm}
+      />
+    </div>
+  );
+}
+
+function GuestDetailDrawer({
+  guest,
+  snapshotRollbackEnabled,
+  onClose,
+  onRefresh,
+  toast,
+  confirm,
+}: {
+  guest: ProxmoxResource | null;
+  snapshotRollbackEnabled: boolean;
+  onClose: () => void;
+  onRefresh: () => void;
+  toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+  confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
+}) {
+  const [tab, setTab] = useState<'summary' | 'perf' | 'console' | 'snapshots'>('summary');
+  const [detail, setDetail] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+  const [rrdTf, setRrdTf] = useState('hour');
+  const [samples, setSamples] = useState<RrdSample[]>([]);
+  const [snapName, setSnapName] = useState('');
+  const [snapDesc, setSnapDesc] = useState('');
+  const [cloneId, setCloneId] = useState('');
+  const [cloneName, setCloneName] = useState('');
+
+  useEffect(() => {
+    if (!guest) return;
+    setTab('summary');
+    setLoading(true);
+    setDetail(null);
+    api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/details`)
+      .then((res) => setDetail(res))
+      .catch((err) => toast(err.message, 'error'))
+      .finally(() => setLoading(false));
+  }, [guest]);
+
+  useEffect(() => {
+    if (!guest || tab !== 'perf') return;
+    api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/rrd?timeframe=${rrdTf}`)
+      .then((res) => setSamples(Array.isArray(res.samples) ? res.samples : []))
+      .catch(() => setSamples([]));
+  }, [guest, tab, rrdTf]);
+
+  if (!guest) return null;
+  const running = isRunning(detail?.status?.status || guest.status);
+  const cfg = detail?.config || {};
+  const serialPorts = Object.keys(cfg).filter((k) => /^serial\d+$/.test(k));
+  const netKeys = Object.keys(cfg).filter((k) => /^net\d+$/.test(k));
+  const snapshots: any[] = Array.isArray(detail?.snapshots)
+    ? detail.snapshots.filter((s: any) => s.name && s.name !== 'current')
+    : [];
+
+  async function createSnap(e: React.FormEvent) {
+    e.preventDefault();
+    if (!guest) return;
+    try {
+      await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/snapshots`, {
+        method: 'POST',
+        body: JSON.stringify({ name: snapName.trim(), description: snapDesc.trim() }),
+      });
+      toast('Snapshot task accepted.');
+      setSnapName('');
+      setSnapDesc('');
+      const refreshed = await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/details`);
+      setDetail(refreshed);
+    } catch (err: any) {
+      toast(err.message, 'error');
+    }
+  }
+
+  async function rollback(name: string) {
+    if (!guest) return;
+    const phrase = `ROLLBACK ${guest.vmid}`;
+    const res = await confirm({
+      title: `Roll back ${guest.name || guest.vmid}?`,
+      message: `This replaces the current state of guest ${guest.vmid} with snapshot "${name}".`,
+      confirmLabel: 'Roll back',
+      tone: 'danger',
+      expectedText: phrase,
+    });
+    if (res !== phrase) return;
+    try {
+      await api(
+        `/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/snapshots/${encodeURIComponent(name)}/rollback`,
+        { method: 'POST', body: JSON.stringify({ confirmation: phrase }) }
+      );
+      toast('Rollback task accepted.');
+      onRefresh();
+    } catch (err: any) {
+      toast(err.message, 'error');
+    }
+  }
+
+  async function clone(e: React.FormEvent) {
+    e.preventDefault();
+    if (!guest) return;
+    const newVmid = Number(cloneId);
+    const ok = await confirm({
+      title: `Full clone guest ${guest.vmid}?`,
+      message: `Clone into new ID ${newVmid} (${cloneName.trim()}). This allocates full disk storage.`,
+      confirmLabel: 'Create clone',
+      tone: 'primary',
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/clone`, {
+        method: 'POST',
+        body: JSON.stringify({ newVmid, name: cloneName.trim() }),
+      });
+      toast('Clone task accepted by Proxmox.');
+      setCloneId('');
+      setCloneName('');
+      onRefresh();
+    } catch (err: any) {
+      toast(err.message, 'error');
+    }
+  }
+
+  return (
+    <Drawer
+      open={Boolean(guest)}
+      onClose={onClose}
+      eyebrow={`${guest.type.toUpperCase()} ${guest.vmid} · ${guest.node}`}
+      title={guest.name || `${guest.type.toUpperCase()} ${guest.vmid}`}
+      subtitle={running ? 'Running' : guest.status || 'Stopped'}
+    >
+      <div className="space-y-5">
+        <SubTabs
+          value={tab}
+          onChange={setTab}
+          tabs={[
+            { id: 'summary', label: 'Summary' },
+            { id: 'perf', label: 'Charts' },
+            { id: 'console', label: 'Console' },
+            { id: 'snapshots', label: 'Snapshots & Clone', badge: snapshots.length },
+          ]}
+        />
+
+        {loading ? (
+          <div className="text-sm text-[var(--text-muted)] py-8 text-center">Loading guest details…</div>
+        ) : tab === 'summary' ? (
+          <div className="space-y-5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {[
+                ['Status', detail?.status?.status || guest.status || '—'],
+                ['Cores', cfg.cores ?? guest.maxcpu ?? '—'],
+                ['Memory', cfg.memory ? `${cfg.memory} MB` : formatBytes(guest.maxmem)],
+                ['OS Type', cfg.ostype || '—'],
+                ['Node', guest.node],
+                ['Uptime', formatDuration(detail?.status?.uptime ?? guest.uptime)],
+              ].map(([k, v]) => (
+                <div key={String(k)} className="p-3.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]">
+                  <div className="text-[11px] font-mono uppercase text-[var(--text-soft)]">{k}</div>
+                  <div className="text-sm font-semibold text-[var(--text)] mt-1">{String(v)}</div>
+                </div>
+              ))}
+            </div>
+
+            {netKeys.length > 0 && (
+              <div>
+                <h4 className="font-mono text-[11px] uppercase tracking-[0.12em] text-cyan-400 mb-2">
+                  Network Interfaces
+                </h4>
+                <div className="space-y-2">
+                  {netKeys.map((k) => (
+                    <div key={k} className="p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs font-mono break-all text-[var(--text-muted)]">
+                      <span className="text-[var(--text)] font-semibold mr-2">{k}</span>
+                      {String(cfg[k])}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {cfg.description && (
+              <div className="p-3.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs text-[var(--text-muted)] whitespace-pre-wrap">
+                {String(cfg.description)}
+              </div>
+            )}
+          </div>
+        ) : tab === 'perf' ? (
+          <div className="space-y-4">
+            <div className="flex items-center gap-1.5">
+              {['hour', 'day', 'week', 'month', 'year'].map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => setRrdTf(tf)}
+                  className={cn(
+                    'px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer border',
+                    rrdTf === tf
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-300 font-semibold'
+                      : 'border-[var(--border)] text-[var(--text-muted)]'
+                  )}
+                >
+                  {tf === 'hour' ? '1h' : tf === 'day' ? '24h' : tf === 'week' ? '7d' : tf === 'month' ? '30d' : '1y'}
+                </button>
+              ))}
+            </div>
+            <CpuMemoryChart samples={samples} timeframe={rrdTf} height={280} />
+          </div>
+        ) : tab === 'console' ? (
+          <div>
+            <GuestTerminal
+              node={guest.node}
+              type={guest.type as 'qemu' | 'lxc'}
+              vmid={Number(guest.vmid)}
+              running={running}
+              serialPorts={serialPorts}
+            />
+            {guest.type === 'qemu' && (
+              <QemuVncConsole node={guest.node} vmid={Number(guest.vmid)} running={running} />
+            )}
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <div>
+              <h4 className="text-sm font-semibold text-[var(--text)] mb-3 flex items-center gap-2">
+                <Camera className="w-4 h-4 text-cyan-400" /> Snapshots ({snapshots.length})
+              </h4>
+              {snapshots.length ? (
+                <div className="space-y-2 mb-4">
+                  {snapshots.map((s) => (
+                    <div
+                      key={s.name}
+                      className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-[var(--text)] truncate">{s.name}</div>
+                        <div className="text-xs text-[var(--text-soft)] truncate">
+                          {s.description || 'No description'}
+                        </div>
+                      </div>
+                      {snapshotRollbackEnabled && (
+                        <Button size="sm" variant="danger" onClick={() => rollback(s.name)}>
+                          Roll back
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[var(--text-muted)] mb-4">No snapshots yet.</p>
+              )}
+              <form onSubmit={createSnap} className="grid sm:grid-cols-3 gap-2.5">
+                <input
+                  className="nexus-input"
+                  placeholder="snapshot-name"
+                  pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,39}"
+                  value={snapName}
+                  onChange={(e) => setSnapName(e.target.value)}
+                  required
+                />
+                <input
+                  className="nexus-input"
+                  placeholder="Optional note"
+                  value={snapDesc}
+                  onChange={(e) => setSnapDesc(e.target.value)}
+                />
+                <Button type="submit" variant="primary">
+                  Create snapshot
+                </Button>
+              </form>
+            </div>
+
+            <div className="pt-5 border-t border-[var(--border)]">
+              <h4 className="text-sm font-semibold text-[var(--text)] mb-3 flex items-center gap-2">
+                <Copy className="w-4 h-4 text-cyan-400" /> Full clone
+              </h4>
+              <form onSubmit={clone} className="grid sm:grid-cols-3 gap-2.5">
+                <input
+                  className="nexus-input"
+                  type="number"
+                  min={100}
+                  max={999999999}
+                  placeholder="New ID (e.g. 205)"
+                  value={cloneId}
+                  onChange={(e) => setCloneId(e.target.value)}
+                  required
+                />
+                <input
+                  className="nexus-input"
+                  placeholder="new-hostname"
+                  value={cloneName}
+                  onChange={(e) => setCloneName(e.target.value)}
+                  required
+                />
+                <Button type="submit" variant="secondary">
+                  Clone guest
+                </Button>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    </Drawer>
+  );
+}
+
+function CreateGuestDrawer({
+  open,
+  nodes,
+  onClose,
+  onCreated,
+  toast,
+  confirm,
+}: {
+  open: boolean;
+  nodes: string[];
+  onClose: () => void;
+  onCreated: () => void;
+  toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+  confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
+}) {
+  const [node, setNode] = useState(nodes[0] || '');
+  const [catalog, setCatalog] = useState<any>(null);
+  const [type, setType] = useState<'qemu' | 'lxc'>('lxc');
+  const [vmid, setVmid] = useState('');
+  const [name, setName] = useState('');
+  const [cores, setCores] = useState('2');
+  const [memory, setMemory] = useState('2048');
+  const [diskGb, setDiskGb] = useState('16');
+  const [storage, setStorage] = useState('');
+  const [bridge, setBridge] = useState('');
+  const [iso, setIso] = useState('');
+  const [template, setTemplate] = useState('');
+  const [rootPassword, setRootPassword] = useState('');
+  const [sshPublicKeys, setSshPublicKeys] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const activeNode = node && nodes.includes(node) ? node : nodes[0] || '';
+
+  useEffect(() => {
+    if (!open || !activeNode) return;
+    api(`/api/nodes/${encodeURIComponent(activeNode)}/provisioning`)
+      .then((res) => {
+        setCatalog(res);
+        setVmid(String(res.nextVmid || ''));
+        setStorage(res.storages?.[0]?.storage || '');
+        setBridge(res.bridges?.[0] || '');
+        setIso(res.isoVolumes?.[0]?.volid || '');
+        setTemplate(res.templates?.[0]?.volid || '');
+      })
+      .catch((err) => toast(err.message, 'error'));
+  }, [open, activeNode]);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeNode) return;
+    const ok = await confirm({
+      title: `Create ${type.toUpperCase()} "${name.trim()}"?`,
+      message: `ID ${vmid} on ${activeNode}\n${cores} CPU · ${memory} MB RAM · ${diskGb} GB disk\nStorage: ${storage} · Bridge: ${bridge}\nCreated stopped by default.`,
+      confirmLabel: `Create ${type.toUpperCase()}`,
+      tone: 'primary',
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const payload: any = {
+        type,
+        vmid: Number(vmid),
+        name: name.trim(),
+        cores: Number(cores),
+        memory: Number(memory),
+        diskGb: Number(diskGb),
+        storage,
+        bridge,
+      };
+      if (type === 'qemu') {
+        payload.iso = iso;
+        payload.ostype = 'l26';
+      } else {
+        payload.template = template;
+        payload.swap = 512;
+        if (rootPassword) payload.rootPassword = rootPassword;
+        if (sshPublicKeys.trim()) payload.sshPublicKeys = sshPublicKeys.trim();
+      }
+      await api(`/api/nodes/${encodeURIComponent(activeNode)}/guests`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      toast(`Creation task accepted for ${name.trim()} (${vmid}).`);
+      setName('');
+      setRootPassword('');
+      setSshPublicKeys('');
+      onCreated();
+    } catch (err: any) {
+      toast(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Drawer
+      open={open}
+      onClose={onClose}
+      eyebrow="Provisioning"
+      title="Create VM or LXC container"
+      subtitle="Validated against Proxmox inventory; created stopped by default."
+      width="max-w-xl"
+    >
+      <form onSubmit={submit} className="space-y-4">
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Node">
+            <select className="nexus-input" value={activeNode} onChange={(e) => setNode(e.target.value)}>
+              {nodes.map((n) => (
+                <option key={n} value={n}>{n}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Type">
+            <select className="nexus-input" value={type} onChange={(e) => setType(e.target.value as 'qemu' | 'lxc')}>
+              <option value="lxc">LXC Container</option>
+              <option value="qemu">QEMU VM</option>
+            </select>
+          </Field>
+          <Field label="VM / CT ID">
+            <input className="nexus-input tabular-nums" type="number" min={100} value={vmid} onChange={(e) => setVmid(e.target.value)} required />
+          </Field>
+          <Field label="Hostname">
+            <input className="nexus-input" placeholder="my-server" value={name} onChange={(e) => setName(e.target.value)} required />
+          </Field>
+          <Field label="CPU cores">
+            <input className="nexus-input tabular-nums" type="number" min={1} max={32} value={cores} onChange={(e) => setCores(e.target.value)} required />
+          </Field>
+          <Field label="Memory (MB)">
+            <input className="nexus-input tabular-nums" type="number" min={128} value={memory} onChange={(e) => setMemory(e.target.value)} required />
+          </Field>
+          <Field label="Disk (GB)">
+            <input className="nexus-input tabular-nums" type="number" min={2} value={diskGb} onChange={(e) => setDiskGb(e.target.value)} required />
+          </Field>
+          <Field label="Storage">
+            <select className="nexus-input" value={storage} onChange={(e) => setStorage(e.target.value)} required>
+              {(catalog?.storages || []).map((s: any) => (
+                <option key={s.storage} value={s.storage}>{s.storage}</option>
+              ))}
+            </select>
+          </Field>
+        </div>
+
+        <Field label="Network bridge">
+          <select className="nexus-input" value={bridge} onChange={(e) => setBridge(e.target.value)} required>
+            {(catalog?.bridges || []).map((b: string) => (
+              <option key={b} value={b}>{b}</option>
+            ))}
+          </select>
+        </Field>
+
+        {type === 'qemu' ? (
+          <Field label="Installation ISO">
+            <select className="nexus-input" value={iso} onChange={(e) => setIso(e.target.value)} required>
+              {(catalog?.isoVolumes || []).map((v: any) => (
+                <option key={v.volid} value={v.volid}>{v.name || v.volid}</option>
+              ))}
+            </select>
+          </Field>
+        ) : (
+          <>
+            <Field label="Container template">
+              <select className="nexus-input" value={template} onChange={(e) => setTemplate(e.target.value)} required>
+                {(catalog?.templates || []).map((v: any) => (
+                  <option key={v.volid} value={v.volid}>{v.name || v.volid}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Initial root password (12+ chars)" hint="Provide a password or an SSH public key below.">
+              <input className="nexus-input" type="password" value={rootPassword} onChange={(e) => setRootPassword(e.target.value)} />
+            </Field>
+            <Field label="SSH public keys (optional)">
+              <textarea className="nexus-input min-h-[76px] font-mono text-xs" value={sshPublicKeys} onChange={(e) => setSshPublicKeys(e.target.value)} />
+            </Field>
+          </>
+        )}
+
+        <Button type="submit" variant="primary" size="lg" disabled={busy} className="w-full">
+          {busy ? 'Creating…' : `Create ${type.toUpperCase()}`}
+        </Button>
+      </form>
+    </Drawer>
+  );
+}

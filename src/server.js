@@ -18,9 +18,10 @@ import { listBackupPolicies, createBackupPolicy, updateBackupPolicy, deleteBacku
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '../public');
+const webDistDir = path.resolve(__dirname, '../web/dist');
 let appVersion = '0.0.0';
 try { appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')).version || appVersion; } catch { /* ignore */ }
-const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' };
 const MAX_BODY_BYTES = 16 * 1024;
 const loginAttempts = new Map();
 const guestConsoleSessions = new Map();
@@ -78,18 +79,28 @@ function sameOrigin(req) {
   } catch { return false; }
 }
 
+function resolveSafeFile(baseDir, requested) {
+  const file = path.resolve(baseDir, requested);
+  if (!file.startsWith(`${baseDir}${path.sep}`) && file !== path.join(baseDir, 'index.html')) return null;
+  return file;
+}
 function serveStatic(req, res, pathname) {
   let decoded;
   try { decoded = decodeURIComponent(pathname.slice(1)); }
   catch { res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Bad request'); }
   const requested = pathname === '/' ? 'index.html' : decoded;
-  const file = path.resolve(publicDir, requested);
-  if (!file.startsWith(`${publicDir}${path.sep}`) && file !== path.join(publicDir, 'index.html')) {
+  const hasWebDist = fs.existsSync(path.join(webDistDir, 'index.html'));
+  let file = hasWebDist ? resolveSafeFile(webDistDir, requested) : null;
+  if (!file || !fs.existsSync(file)) {
+    file = resolveSafeFile(publicDir, requested);
+  }
+  if (!file) {
     res.writeHead(403); return res.end('Forbidden');
   }
+  const cacheHeader = requested.startsWith('assets/') && hasWebDist ? 'public, max-age=31536000, immutable' : 'no-cache';
   fs.readFile(file, (error, data) => {
     if (error) { res.writeHead(404); return res.end('Not found'); }
-    res.writeHead(200, { 'Content-Type': mimeTypes[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'", 'Cache-Control': 'no-cache' });
+    res.writeHead(200, { 'Content-Type': mimeTypes[path.extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'", 'Cache-Control': cacheHeader });
     res.end(data);
   });
 }

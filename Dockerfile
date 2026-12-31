@@ -1,3 +1,10 @@
+FROM node:22-alpine AS web-builder
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
 FROM node:22-alpine
 RUN apk add --no-cache tzdata docker-cli docker-cli-compose \
   && docker --version \
@@ -9,6 +16,7 @@ WORKDIR /app
 COPY package.json ./
 COPY src ./src
 COPY public ./public
+COPY --from=web-builder /web/dist ./web/dist
 USER node
 EXPOSE 8091
 CMD ["npm", "start"]

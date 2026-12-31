@@ -1,0 +1,86 @@
+export function clampPercent(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
+}
+
+export function pct(value: unknown, total: unknown): number {
+  const v = Number(value || 0);
+  const t = Number(total || 0);
+  return t > 0 ? clampPercent((v / t) * 100) : 0;
+}
+
+export function formatBytes(value: unknown, precision = 1): string {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  const idx = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
+  return `${(n / 1024 ** idx).toFixed(idx === 0 ? 0 : precision)} ${units[idx]}`;
+}
+
+export function formatDuration(seconds: unknown): string {
+  const s = Math.max(0, Math.floor(Number(seconds || 0)));
+  if (!s) return '0m';
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d) return `${d}d ${String(h).padStart(2, '0')}h`;
+  if (h) return `${h}h ${String(m).padStart(2, '0')}m`;
+  return `${m}m`;
+}
+
+export function formatTimeAgo(unixOrIso: unknown): string {
+  if (!unixOrIso) return '—';
+  const ms =
+    typeof unixOrIso === 'number'
+      ? unixOrIso > 1e12
+        ? unixOrIso
+        : unixOrIso * 1000
+      : Date.parse(String(unixOrIso));
+  if (!Number.isFinite(ms)) return '—';
+  const diff = Math.max(0, (Date.now() - ms) / 1000);
+  if (diff < 60) return 'Just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+export function formatDateTime(unixOrIso: unknown): string {
+  if (!unixOrIso) return '—';
+  const ms =
+    typeof unixOrIso === 'number'
+      ? unixOrIso > 1e12
+        ? unixOrIso
+        : unixOrIso * 1000
+      : Date.parse(String(unixOrIso));
+  if (!Number.isFinite(ms)) return '—';
+  return new Date(ms).toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function formatClock(ms: number | null | undefined): string {
+  if (!ms) return 'Waiting for data';
+  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+export function formatDays(days: number[]): string {
+  const labels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  if (!Array.isArray(days) || !days.length) return 'Never';
+  if (days.length === 7) return 'Every day';
+  return days
+    .slice()
+    .sort((a, b) => a - b)
+    .map((d) => labels[d] ?? String(d))
+    .join(', ');
+}
+
+export function isRunning(status: unknown): boolean {
+  return String(status || '').toLowerCase() === 'running';
+}
+
+export function cn(...parts: (string | false | null | undefined)[]): string {
+  return parts.filter(Boolean).join(' ');
+}

@@ -193,8 +193,9 @@ Override with `GITHUB_OWNER` / `GITHUB_REPO` when needed.
 
 ```text
 nexus-prox-manager/
-├── .github/workflows/          # CI and tagged release packaging
-├── public/                     # Responsive phone-first frontend
+├── .github/workflows/          # CI (79 tests + React UI build) and tagged release packaging
+├── web/                        # React + Vite + Tailwind + Lucide + Recharts + offline xterm.js UI
+├── public/                     # Legacy fallback UI and /setup.html guide
 ├── scripts/                    # Release verification helpers
 ├── src/                        # Node backend and Proxmox/PBS/Docker adapters
 ├── tests/                      # API smoke, adapter and validation tests

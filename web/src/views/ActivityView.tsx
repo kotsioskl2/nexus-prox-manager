@@ -1,0 +1,138 @@
+import React, { useState } from 'react';
+import { Activity, Search } from 'lucide-react';
+import { api } from '../lib/api';
+import { formatDateTime } from '../lib/format';
+import { Badge, Card, Drawer, EmptyState } from '../components/ui';
+import type { OverviewResponse, ProxmoxTask } from '../types';
+
+export function ActivityView({
+  overview,
+  toast,
+}: {
+  overview: OverviewResponse | null;
+  toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<ProxmoxTask | null>(null);
+  const [detail, setDetail] = useState<any>(null);
+
+  const tasks = (overview?.tasks || []).filter((t) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(t.type || '').toLowerCase().includes(q) ||
+      String(t.id || '').toLowerCase().includes(q) ||
+      String(t.node || '').toLowerCase().includes(q) ||
+      String(t.status || '').toLowerCase().includes(q)
+    );
+  });
+
+  async function openTask(task: ProxmoxTask) {
+    setSelected(task);
+    setDetail(null);
+    try {
+      const node = task.node || overview?.nodes?.[0]?.node || '';
+      const res = await api(`/api/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(task.upid)}`);
+      setDetail(res);
+    } catch (err: any) {
+      toast(err.message, 'error');
+    }
+  }
+
+  return (
+    <div className="space-y-6 animate-in">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-cyan-400 mb-1">
+            Task History
+          </div>
+          <h1 className="text-3xl font-bold tracking-tight">
+            Activity<span className="text-cyan-400">.</span>
+          </h1>
+          <p className="text-sm text-[var(--text-muted)] mt-1">
+            Click any Proxmox task row to inspect its status and log output.
+          </p>
+        </div>
+        <div className="relative sm:w-72">
+          <Search className="w-4 h-4 text-[var(--text-soft)] absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter tasks…"
+            className="nexus-input !pl-9 !min-h-[38px]"
+          />
+        </div>
+      </div>
+
+      <Card className="p-0 overflow-hidden">
+        {tasks.length ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-[var(--border)] text-[11px] font-mono uppercase tracking-wider text-[var(--text-soft)] bg-white/[0.015]">
+                <tr>
+                  <th className="px-5 py-3">Task</th>
+                  <th className="px-4 py-3">Node</th>
+                  <th className="px-4 py-3">Target</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-5 py-3 text-right">Started</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border)]">
+                {tasks.map((t) => {
+                  const ok = !t.status || t.status === 'OK';
+                  return (
+                    <tr
+                      key={t.upid}
+                      onClick={() => openTask(t)}
+                      className="hover:bg-white/[0.03] cursor-pointer transition-colors"
+                    >
+                      <td className="px-5 py-3.5 font-medium text-[var(--text)]">{t.type || 'task'}</td>
+                      <td className="px-4 py-3.5 font-mono text-xs text-[var(--text-muted)]">{t.node || '—'}</td>
+                      <td className="px-4 py-3.5 font-mono text-xs text-[var(--text-muted)]">{t.id || '—'}</td>
+                      <td className="px-4 py-3.5">
+                        <Badge tone={ok ? 'green' : 'amber'}>{t.status || 'Running'}</Badge>
+                      </td>
+                      <td className="px-5 py-3.5 text-right text-xs text-[var(--text-soft)] whitespace-nowrap">
+                        {formatDateTime(t.starttime)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="p-6">
+            <EmptyState icon={<Activity className="w-6 h-6" />} title="No tasks recorded" />
+          </div>
+        )}
+      </Card>
+
+      <Drawer
+        open={Boolean(selected)}
+        onClose={() => setSelected(null)}
+        eyebrow={`Task on ${selected?.node || ''}`}
+        title={selected?.type || 'Task details'}
+        subtitle={selected?.upid}
+      >
+        {detail ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap gap-2">
+              <Badge tone={detail.status?.exitstatus === 'OK' ? 'green' : 'amber'}>
+                {detail.status?.exitstatus || detail.status?.status || 'Unknown'}
+              </Badge>
+              {detail.status?.user && <Badge tone="slate">{detail.status.user}</Badge>}
+            </div>
+            <pre className="p-4 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 overflow-x-auto max-h-[60vh] whitespace-pre-wrap">
+              {(Array.isArray(detail.log) ? detail.log : [])
+                .map((line: any) => (typeof line === 'string' ? line : line?.t || ''))
+                .join('\n') || 'No log lines returned.'}
+            </pre>
+          </div>
+        ) : (
+          <div className="text-sm text-[var(--text-muted)] py-8 text-center">Loading task log…</div>
+        )}
+      </Drawer>
+    </div>
+  );
+}
