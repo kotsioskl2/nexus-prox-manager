@@ -1,21 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, X, XCircle } from 'lucide-react';
 import { api } from '../lib/api';
+import { taskTone, type TaskTone } from '../lib/format';
 import { Badge, Button } from './ui';
+
+const RUNNING: { tone: TaskTone; label: string } = { tone: 'cyan', label: 'Running…' };
 
 export function TaskMonitor({
   node,
   upid,
   title = 'Proxmox task',
   onClose,
+  onDone,
 }: {
   node: string;
   upid: string | null;
   title?: string;
   onClose: () => void;
+  /** Called once when Proxmox reports that the task has ended, whatever the result. */
+  onDone?: () => void;
 }) {
-  const [status, setStatus] = useState<'running' | 'ok' | 'warning' | 'error'>('running');
-  const [exitStatus, setExitStatus] = useState('');
+  const [{ tone, label }, setResult] = useState(RUNNING);
   const [lines, setLines] = useState<string[]>([]);
   const logRef = useRef<HTMLPreElement | null>(null);
 
@@ -24,13 +29,11 @@ export function TaskMonitor({
     let cancelled = false;
     let timer: number | null = null;
     let errorCount = 0;
-    setStatus('running');
-    setExitStatus('');
+    setResult(RUNNING);
     setLines([]);
 
     if (String(upid).startsWith('demo-')) {
-      setStatus('ok');
-      setExitStatus('OK (demo)');
+      setResult({ tone: 'green', label: 'OK (demo)' });
       setLines([`Simulated task: ${upid}`, 'No live Proxmox operation was executed.']);
       return;
     }
@@ -45,13 +48,10 @@ export function TaskMonitor({
         const rawLog = Array.isArray(res.log) ? res.log : [];
         const formatted = rawLog.map((l: any) => (typeof l === 'string' ? l : l?.t || l?.text || ''));
         setLines(formatted);
-        const st = res.status?.status || '';
-        const exit = String(res.status?.exitstatus || '');
-        if (st === 'stopped') {
-          setExitStatus(exit || 'stopped');
-          if (exit === 'OK') setStatus('ok');
-          else if (/^WARNINGS:/i.test(exit)) setStatus('warning');
-          else setStatus('error');
+        if (res.status?.status === 'stopped') {
+          const exit = String(res.status.exitstatus || '').trim();
+          setResult(exit ? { tone: taskTone(exit), label: exit } : { tone: 'amber', label: 'Ended, result unknown' });
+          onDone?.();
           return;
         }
         timer = window.setTimeout(poll, 2000);
@@ -62,8 +62,13 @@ export function TaskMonitor({
           timer = window.setTimeout(poll, errorCount * 2000);
           return;
         }
-        setExitStatus(err.message || 'Unable to poll task');
-        setStatus('error');
+        // Only reading the status failed; the task itself may be fine.
+        setResult({ tone: 'amber', label: 'Status unknown' });
+        setLines((prev) => [
+          ...prev,
+          `Could not read the task status: ${err.message}`,
+          'The task may still be running. Check it in Proxmox.',
+        ]);
       }
     }
     poll();
@@ -85,19 +90,17 @@ export function TaskMonitor({
     <div className="nexus-card p-4 border-cyan-400/25 bg-[var(--panel-2)] space-y-3 animate-in">
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
-          {status === 'running' ? (
+          {tone === 'cyan' ? (
             <Loader2 className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
-          ) : status === 'ok' ? (
+          ) : tone === 'green' ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          ) : status === 'warning' ? (
+          ) : tone === 'amber' ? (
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
           ) : (
             <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
           )}
           <span className="text-sm font-semibold text-[var(--text)] truncate">{title}</span>
-          <Badge tone={status === 'ok' ? 'green' : status === 'warning' ? 'amber' : status === 'error' ? 'red' : 'cyan'}>
-            {status === 'running' ? 'Running…' : exitStatus || status}
-          </Badge>
+          <Badge tone={tone}>{label}</Badge>
         </div>
         <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close task monitor">
           <X className="w-4 h-4" />

@@ -1,16 +1,15 @@
 import React, { useRef, useState } from 'react';
 import { Activity, Search } from 'lucide-react';
 import { api } from '../lib/api';
-import { formatDateTime } from '../lib/format';
+import { formatDateTime, taskTone } from '../lib/format';
 import { Badge, Card, Drawer, EmptyState } from '../components/ui';
 import type { OverviewResponse, ProxmoxTask } from '../types';
 
-function taskTone(status?: string): 'cyan' | 'green' | 'amber' | 'red' {
-  const s = String(status || '');
-  if (!s) return 'cyan';
-  if (s === 'OK') return 'green';
-  if (/^ERROR:/i.test(s)) return 'red';
-  return 'amber';
+function TaskBadge({ status, ended }: { status?: string; ended: boolean }) {
+  // Proxmox sometimes has no result for a task that is over: that is neither running nor a success.
+  if (ended && !status) return <Badge tone="amber">Unknown</Badge>;
+  const tone = taskTone(status);
+  return <Badge tone={tone}>{tone === 'cyan' ? 'Running' : status}</Badge>;
 }
 
 export function ActivityView({
@@ -65,7 +64,7 @@ export function ActivityView({
             Activity<span className="text-cyan-400">.</span>
           </h1>
           <p className="text-sm text-[var(--text-muted)] mt-1">
-            Click any Proxmox task row to inspect its status and log output.
+            The most recent Proxmox tasks. Click a row to see its status and log.
           </p>
         </div>
         <div className="relative sm:w-72">
@@ -103,7 +102,7 @@ export function ActivityView({
                     <td className="px-4 py-3.5 font-mono text-xs text-[var(--text-muted)]">{t.node || '—'}</td>
                     <td className="px-4 py-3.5 font-mono text-xs text-[var(--text-muted)]">{t.id || '—'}</td>
                     <td className="px-4 py-3.5">
-                      <Badge tone={taskTone(t.status)}>{t.status || 'Running'}</Badge>
+                      <TaskBadge status={t.status} ended={Boolean(t.endtime)} />
                     </td>
                     <td className="px-5 py-3.5 text-right text-xs text-[var(--text-soft)] whitespace-nowrap">
                       {formatDateTime(t.starttime)}
@@ -115,7 +114,10 @@ export function ActivityView({
           </div>
         ) : (
           <div className="p-6">
-            <EmptyState icon={<Activity className="w-6 h-6" />} title="No tasks recorded" />
+            <EmptyState
+              icon={<Activity className="w-6 h-6" />}
+              title={!overview ? 'No data from Proxmox yet' : query.trim() ? 'No matching tasks' : 'No tasks recorded'}
+            />
           </div>
         )}
       </Card>
@@ -135,9 +137,7 @@ export function ActivityView({
         ) : detail ? (
           <div className="space-y-4">
             <div className="flex flex-wrap gap-2">
-              <Badge tone={detail.status?.status === 'running' ? 'cyan' : taskTone(detail.status?.exitstatus || detail.status?.status)}>
-                {detail.status?.exitstatus || detail.status?.status || 'Unknown'}
-              </Badge>
+              <TaskBadge status={detail.status?.exitstatus} ended={detail.status?.status !== 'running'} />
               {detail.status?.user && <Badge tone="slate">{detail.status.user}</Badge>}
             </div>
             <pre className="dark-surface p-4 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-xs font-mono text-slate-300 overflow-x-auto max-h-[60vh] whitespace-pre-wrap">

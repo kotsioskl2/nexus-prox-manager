@@ -1,80 +1,76 @@
 import React, { useEffect, useState } from 'react';
 import { HardDrive, ShieldCheck } from 'lucide-react';
 import { api } from '../lib/api';
-import { cn, formatBytes, pct } from '../lib/format';
+import { cn, formatBytes, isStorageAvailable, pct } from '../lib/format';
 import { StorageAreaChart } from '../components/Charts';
 import { Badge, Card, CardHeader, EmptyState, Meter } from '../components/ui';
 import type { OverviewResponse, RrdSample } from '../types';
 
-function estimateDaysToFull(samples: RrdSample[], currentUsed: number, total: number): number | null {
-  if (!(total > 0) || currentUsed >= total) return null;
-  const pts = samples
-    .map((s) => {
-      const t = s.time != null && Number.isFinite(Number(s.time)) ? Number(s.time) : null;
-      const u = s.used != null && Number.isFinite(Number(s.used)) ? Number(s.used) : null;
-      return t !== null && u !== null ? { t, u } : null;
-    })
-    .filter((p): p is { t: number; u: number } => p !== null);
-  if (pts.length < 4) return null;
-  const t0 = pts[0].t;
-  const xs = pts.map((p) => (p.t - t0) / 86400000);
-  const ys = pts.map((p) => p.u);
-  const n = xs.length;
-  const meanX = xs.reduce((a, b) => a + b, 0) / n;
-  const meanY = ys.reduce((a, b) => a + b, 0) / n;
-  let num = 0;
-  let den = 0;
-  for (let i = 0; i < n; i++) {
-    const dx = xs[i] - meanX;
-    num += dx * (ys[i] - meanY);
-    den += dx * dx;
-  }
-  if (!(den > 0)) return null;
-  const slopeBytesPerDay = num / den;
-  if (!(slopeBytesPerDay > 0)) return null;
-  const days = (total - currentUsed) / slopeBytesPerDay;
-  if (!Number.isFinite(days) || days <= 0 || days > 3650) return null;
-  return Math.max(1, Math.round(days));
+const DAY_MS = 86_400_000;
+const MIN_HISTORY_DAYS = 3;
+
+type History = { samples: RrdSample[]; error?: string };
+
+/** One pool's usage history; null while it is loading. */
+function useStorageHistory(node: string | undefined, storage: string | undefined, timeframe: string): History | null {
+  const [history, setHistory] = useState<History | null>(null);
+  useEffect(() => {
+    setHistory(null);
+    if (!node || !storage) return;
+    let cancelled = false;
+    api(`/api/nodes/${encodeURIComponent(node)}/storage/${encodeURIComponent(storage)}/rrd?timeframe=${timeframe}`)
+      .then((res) => {
+        if (!cancelled) setHistory({ samples: Array.isArray(res.samples) ? res.samples : [] });
+      })
+      .catch((err) => {
+        if (!cancelled) setHistory({ samples: [], error: err.message });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [node, storage, timeframe]);
+  return history;
+}
+
+/** When the pool fills up if it keeps growing in a straight line, and what that is based on. */
+function estimateFull(month: History | null, used: number, total: number): { value: string; note: string } {
+  if (!month) return { value: '…', note: 'Loading the last month' };
+  if (month.error) return { value: 'Unknown', note: 'History could not be loaded' };
+  if (used >= total) return { value: 'Full now', note: 'No free space left' };
+  const pts = month.samples
+    .filter((s) => s.time != null && s.used != null)
+    .map((s) => ({ day: Number(s.time) / DAY_MS, used: Number(s.used) }));
+  const span = pts.length ? pts[pts.length - 1].day - pts[0].day : 0;
+  if (span < MIN_HISTORY_DAYS) return { value: 'Too early to tell', note: `Needs ${MIN_HISTORY_DAYS} days of history` };
+  const basis = `the last ${Math.round(span)} days`;
+
+  // Least-squares line through every point, so one odd reading cannot swing the result.
+  const meanDay = pts.reduce((sum, p) => sum + p.day, 0) / pts.length;
+  const meanUsed = pts.reduce((sum, p) => sum + p.used, 0) / pts.length;
+  const bytesPerDay =
+    pts.reduce((sum, p) => sum + (p.day - meanDay) * (p.used - meanUsed), 0) /
+    pts.reduce((sum, p) => sum + (p.day - meanDay) ** 2, 0);
+  if (bytesPerDay <= 0) return { value: 'Not filling up', note: `Based on ${basis}` };
+  const daysLeft = (total - used) / bytesPerDay;
+  return {
+    value: daysLeft > 365 ? 'Over a year' : `~${Math.max(1, Math.round(daysLeft))} days`,
+    note: `If it keeps growing like ${basis}`,
+  };
 }
 
 export function StorageView({ overview }: { overview: OverviewResponse | null }) {
   const pools = (overview?.resources || []).filter((r) => r.type === 'storage');
   const [selected, setSelected] = useState('');
   const [timeframe, setTimeframe] = useState('day');
-  const [samples, setSamples] = useState<RrdSample[]>([]);
-  const [summary, setSummary] = useState<any>(null);
 
   const active = pools.find((p) => (p.id || `${p.node}:${p.storage}`) === selected) || pools[0];
+  const history = useStorageHistory(active?.node, active?.storage, timeframe);
+  const month = useStorageHistory(active?.node, active?.storage, 'month');
 
-  useEffect(() => {
-    if (!active?.node || !active?.storage) return;
-    let cancelled = false;
-    api(
-      `/api/nodes/${encodeURIComponent(active.node)}/storage/${encodeURIComponent(active.storage)}/rrd?timeframe=${timeframe}`
-    )
-      .then((res) => {
-        if (cancelled) return;
-        setSamples(Array.isArray(res.samples) ? res.samples : []);
-        setSummary(res.summary || res);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setSamples([]);
-        setSummary(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [active?.node, active?.storage, timeframe]);
-
+  const online = active && isStorageAvailable(active);
   const activeUsed = Number(active?.disk ?? active?.used ?? 0);
   const activeTotal = Number(active?.maxdisk ?? active?.total ?? 0);
-  const runwayDays =
-    typeof summary?.estimatedDaysToFull === 'number' && summary.estimatedDaysToFull > 0
-      ? Math.round(summary.estimatedDaysToFull)
-      : active
-      ? estimateDaysToFull(samples, activeUsed, activeTotal)
-      : null;
+  const full = online ? estimateFull(month, activeUsed, activeTotal) : { value: '—', note: 'Storage is offline' };
 
   return (
     <div className="space-y-6 animate-in">
@@ -86,7 +82,7 @@ export function StorageView({ overview }: { overview: OverviewResponse | null })
           Storage<span className="text-cyan-400">.</span>
         </h1>
         <p className="text-sm text-[var(--text-muted)] mt-1">
-          Pool usage, available space, and cautious linear runway estimates.
+          Pool usage, free space, and a rough estimate of when each pool fills up.
         </p>
       </div>
 
@@ -97,6 +93,7 @@ export function StorageView({ overview }: { overview: OverviewResponse | null })
             const pUsed = p.disk ?? p.used;
             const pTotal = p.maxdisk ?? p.total;
             const usedPct = pct(pUsed, pTotal);
+            const pOnline = isStorageAvailable(p);
             const isSel = active && key === (active.id || `${active.node}:${active.storage}`);
             return (
               <button
@@ -118,71 +115,80 @@ export function StorageView({ overview }: { overview: OverviewResponse | null })
                       </div>
                     </div>
                   </div>
-                  <Badge tone={usedPct >= 85 ? 'red' : usedPct >= 70 ? 'amber' : 'green'}>
-                    {Math.round(usedPct)}%
+                  <Badge tone={!pOnline || usedPct >= 85 ? 'red' : usedPct >= 70 ? 'amber' : 'green'}>
+                    {pOnline ? `${Math.round(usedPct)}%` : 'Offline'}
                   </Badge>
                 </div>
-                <Meter value={usedPct} tone="amber" />
-                <div className="flex justify-between text-xs text-[var(--text-muted)] mt-2.5 tabular-nums">
-                  <span>Used: {formatBytes(pUsed)}</span>
-                  <span>Total: {formatBytes(pTotal)}</span>
-                </div>
+                {pOnline ? (
+                  <>
+                    <Meter value={usedPct} tone="amber" />
+                    <div className="flex justify-between text-xs text-[var(--text-muted)] mt-2.5 tabular-nums">
+                      <span>Used: {formatBytes(pUsed)}</span>
+                      <span>Total: {formatBytes(pTotal)}</span>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-xs text-[var(--text-muted)]">Proxmox can't reach this storage right now.</p>
+                )}
               </button>
             );
           })}
         </div>
       ) : (
-        <EmptyState icon={<HardDrive className="w-6 h-6" />} title="No storage pools visible" />
+        <EmptyState
+          icon={<HardDrive className="w-6 h-6" />}
+          title={overview ? 'No storage pools visible' : 'No data from Proxmox yet'}
+        />
       )}
 
-      <Card>
-        <CardHeader
-          eyebrow="Capacity Intelligence"
-          title={active ? `History · ${active.storage} (${active.node})` : 'Storage history'}
-          action={
-            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--panel-2)] border border-[var(--border)]">
-              {['hour', 'day', 'week', 'month', 'year'].map((tf) => (
-                <button
-                  key={tf}
-                  type="button"
-                  onClick={() => setTimeframe(tf)}
-                  className={cn(
-                    'px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer',
-                    timeframe === tf ? 'bg-amber-400 text-slate-950 font-semibold' : 'text-[var(--text-muted)]'
-                  )}
-                >
-                  {tf === 'hour' ? '1h' : tf === 'day' ? '24h' : tf === 'week' ? '7d' : tf === 'month' ? '30d' : '1y'}
-                </button>
-              ))}
+      {active && (
+        <Card>
+          <CardHeader
+            eyebrow="Capacity Intelligence"
+            title={`History · ${active.storage} (${active.node})`}
+            action={
+              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--panel-2)] border border-[var(--border)]">
+                {['hour', 'day', 'week', 'month', 'year'].map((tf) => (
+                  <button
+                    key={tf}
+                    type="button"
+                    onClick={() => setTimeframe(tf)}
+                    className={cn(
+                      'px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer',
+                      timeframe === tf ? 'bg-amber-400 text-slate-950 font-semibold' : 'text-[var(--text-muted)]'
+                    )}
+                  >
+                    {tf === 'hour' ? '1h' : tf === 'day' ? '24h' : tf === 'week' ? '7d' : tf === 'month' ? '30d' : '1y'}
+                  </button>
+                ))}
+              </div>
+            }
+          />
+          {!history ? (
+            <div className="flex items-center justify-center text-sm text-[var(--text-muted)]" style={{ height: 260 }}>
+              Loading history…
             </div>
-          }
-        />
-        <StorageAreaChart samples={samples} timeframe={timeframe} height={260} />
-        {active && (
+          ) : history.error ? (
+            <EmptyState title="Unable to load history" description={history.error} />
+          ) : (
+            <StorageAreaChart samples={history.samples} timeframe={timeframe} height={260} />
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 pt-4 border-t border-[var(--border)] text-xs tabular-nums">
-            <div>
-              <span className="text-[var(--text-soft)] block">Used</span>
-              <strong className="text-sm text-[var(--text)]">{formatBytes(activeUsed)}</strong>
-            </div>
-            <div>
-              <span className="text-[var(--text-soft)] block">Free</span>
-              <strong className="text-sm text-[var(--text)]">
-                {formatBytes(Math.max(0, activeTotal - activeUsed))}
-              </strong>
-            </div>
-            <div>
-              <span className="text-[var(--text-soft)] block">Total</span>
-              <strong className="text-sm text-[var(--text)]">{formatBytes(activeTotal)}</strong>
-            </div>
-            <div>
-              <span className="text-[var(--text-soft)] block">Runway</span>
-              <strong className="text-sm text-[var(--text)]">
-                {runwayDays ? `~${runwayDays}d` : 'Stable / N/A'}
-              </strong>
-            </div>
+            {[
+              ['Used', online ? formatBytes(activeUsed) : '—'],
+              ['Free', online ? formatBytes(Math.max(0, activeTotal - activeUsed)) : '—'],
+              ['Total', online ? formatBytes(activeTotal) : '—'],
+              ['Full in (estimate)', full.value, full.note],
+            ].map(([label, value, note]) => (
+              <div key={label}>
+                <span className="text-[var(--text-soft)] block">{label}</span>
+                <strong className="text-sm text-[var(--text)]">{value}</strong>
+                {note && <span className="text-[var(--text-soft)] block">{note}</span>}
+              </div>
+            ))}
           </div>
-        )}
-      </Card>
+        </Card>
+      )}
 
       <div className="nexus-card p-4 flex items-start gap-3 text-xs text-[var(--text-muted)]">
         <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
