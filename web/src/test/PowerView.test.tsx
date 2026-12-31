@@ -59,6 +59,7 @@ describe('PowerView Cyprus EAC calculations', () => {
     expect(screen.getByRole('heading', { name: /Power & Cost/i })).toBeInTheDocument();
     expect(screen.getAllByText(/€0\.3358 \/ kWh/).length).toBeGreaterThanOrEqual(1);
 
+    fireEvent.click(screen.getByRole('button', { name: /Show ΑΗΚ bill details & extras/i }));
     fireEvent.click(screen.getByRole('button', { name: '19%' }));
     // (0.3150 * 1.19) + 0.0050 = 0.37985
     expect(screen.getAllByText(/€0\.3799 \/ kWh/).length).toBeGreaterThanOrEqual(1);

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.16.2 — Simplified Power & Cost view — 2026-12-31
+- Redesigned **Power & Cost** (`web/src/views/PowerView.tsx`) into a calm, plain-English layout showing just **Per month**, **2-month ΑΗΚ bill**, **Power right now**, a simple *"Do you have a smart plug?"* switch, and the 24-hour graph.
+- Moved all ΑΗΚ line items (`Energy`, `Network`, `Fuel adj.`, `PSO`, `RES levy`, `VAT`), hardware fine-tuning, guest CPU split, savings table, UPS calculator, and CO₂ notes inside a collapsible **Show ΑΗΚ bill details & extras** drawer.
+- Fixed the misleading hardcoded `14.3 W` sanity-check text so the explanation always matches the active watts, and clarified why the graph stays flat in fixed smart-plug mode.
+
 ## 2.16.1 — Auto-synced Cyprus EAC Tariff 01 (Dec 2026 FAC 9.63 c/kWh) — 2026-12-31
 - Updated default Cyprus EAC fuel adjustment from mid-year `€0.0600` to verified **December 2026 `€0.0963/kWh`** (`€0.3358/kWh` all-in at 5% VAT).
 - Added `data/eac-tariff.json` (bundled in `Dockerfile`) and cached `GET /api/power/eac-rate` backend endpoint so Power & Cost auto-syncs updated Cyprus EAC rates without fragile scraping.

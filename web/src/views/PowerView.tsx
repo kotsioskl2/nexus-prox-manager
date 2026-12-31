@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BatteryCharging,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Cpu,
   Euro,
   ExternalLink,
   Leaf,
   Plug,
   RefreshCw,
   RotateCcw,
-  Sparkles,
+  SlidersHorizontal,
   Zap,
 } from 'lucide-react';
 import {
@@ -88,7 +91,7 @@ const FAC_PRESETS = [
 const HARDWARE_PRESETS = [
   { id: 'mini', label: 'Mini PC (N100)', idle: 6, load: 20, eff: 90 },
   { id: 'prodesk', label: 'HP ProDesk SFF', idle: 12, load: 45, eff: 85 },
-  { id: 'desktop', label: 'Tower / Desktop', idle: 35, load: 160, eff: 88 },
+  { id: 'desktop', label: 'Desktop / Tower', idle: 35, load: 160, eff: 88 },
   { id: 'rack', label: 'Rack Server', idle: 90, load: 260, eff: 90 },
 ];
 
@@ -165,7 +168,6 @@ function loadConfig(): PowerConfig {
     if (legacyRaw) {
       const legacy = JSON.parse(legacyRaw);
       if (legacy && typeof legacy === 'object') {
-        // Carry over hardware calibration while refreshing EAC tariff to Dec 2026 defaults.
         return {
           ...DEFAULT_POWER_CONFIG,
           mode: legacy.mode === 'measured' ? 'measured' : 'estimate',
@@ -199,6 +201,7 @@ export function PowerView({
 }) {
   const [cfg, setCfg] = useState<PowerConfig>(loadConfig);
   const [syncing, setSyncing] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
   const [syncMeta, setSyncMeta] = useState<{ source: string; month: string; sourceUrl?: string } | null>(null);
 
   useEffect(() => {
@@ -232,10 +235,10 @@ export function PowerView({
         const syncedRate =
           (t.energyEur + t.networkEur + t.fuelAdjEur + t.psoEur) * (1 + t.vatPct / 100) +
           t.resLevyEur;
-        toast(`Synced EAC Tariff 01 (${t.effectiveMonth || 'latest'} · €${formatRateEur(syncedRate)}/kWh).`);
+        toast(`Updated ΑΗΚ rate (${t.effectiveMonth || 'latest'} · €${formatRateEur(syncedRate)}/kWh).`);
       }
     } catch (err: any) {
-      if (force) toast(err?.message || 'Could not sync EAC tariff.', 'error');
+      if (force) toast(err?.message || 'Could not update ΑΗΚ rate.', 'error');
     } finally {
       setSyncing(false);
     }
@@ -302,14 +305,18 @@ export function PowerView({
   const yearlyEur = yearlyKwh * rate.allInPerKwh + rate.fixedPerMonthEur * 12;
 
   const yearlyKgCo2 = (yearlyKwh * Math.max(0, Number(cfg.carbonGPerKwh) || 0)) / 1000;
-  const treesNeeded = yearlyKgCo2 / 21; // rough ~21 kg CO2/year per mature tree
+  const treesNeeded = yearlyKgCo2 / 21;
 
   const upsMinutes =
     liveWatts > 0
-      ? Math.round(((Math.max(0, Number(cfg.upsWh) || 0) * (Math.max(50, Math.min(100, Number(cfg.upsEfficiency) || 85)) / 100)) / liveWatts) * 60)
+      ? Math.round(
+          ((Math.max(0, Number(cfg.upsWh) || 0) *
+            (Math.max(50, Math.min(100, Number(cfg.upsEfficiency) || 85)) / 100)) /
+            liveWatts) *
+            60
+        )
       : 0;
 
-  // Per-guest estimated share of active CPU wattage
   const guests = (overview?.resources || []).filter((r) => r.type === 'qemu' || r.type === 'lxc');
   const runningGuests = guests.filter((g) => String(g.status || '').toLowerCase() === 'running');
   const guestCpuTotal = runningGuests.reduce((sum, g) => sum + Math.max(0, Number(g.cpu || 0)), 0);
@@ -317,10 +324,11 @@ export function PowerView({
   const activeCpuWallWatts =
     cfg.mode === 'measured'
       ? liveWatts * 0.4
-      : Math.max(0, (liveCpuPct / 100) * Math.max(0, (cfg.loadWatts - cfg.idleWatts))) / eff;
+      : Math.max(0, (liveCpuPct / 100) * Math.max(0, cfg.loadWatts - cfg.idleWatts)) / eff;
   const guestRows = runningGuests
     .map((g) => {
-      const share = guestCpuTotal > 0 ? Math.max(0, Number(g.cpu || 0)) / guestCpuTotal : 1 / Math.max(1, runningGuests.length);
+      const share =
+        guestCpuTotal > 0 ? Math.max(0, Number(g.cpu || 0)) / guestCpuTotal : 1 / Math.max(1, runningGuests.length);
       const watts = activeCpuWallWatts * share;
       const monthEur = ((watts * hours * 30.4375) / 1000) * rate.allInPerKwh;
       return { g, share: share * 100, watts, monthEur };
@@ -330,14 +338,11 @@ export function PowerView({
   function copySummary() {
     const text = [
       `NEXUS Power Summary (${primaryNode?.node || 'Proxmox'})`,
-      `Mode: ${cfg.mode === 'measured' ? 'Measured plug reading' : 'Estimated from CPU load'}`,
-      `Current draw: ${liveWatts.toFixed(1)} W · 24h avg: ${avgWatts.toFixed(1)} W`,
-      `Cyprus EAC rate: €${formatRateEur(rate.allInPerKwh)}/kWh (VAT ${cfg.tariffMode === 'eac' ? `${cfg.vatPct}%` : 'included'})`,
-      `Daily: ${dailyKwh.toFixed(2)} kWh (€${dailyEur.toFixed(2)})`,
-      `Monthly: ${monthlyKwh.toFixed(1)} kWh (€${monthlyEur.toFixed(2)})`,
-      `Bi-monthly EAC bill: ${biMonthlyKwh.toFixed(1)} kWh (€${biMonthlyEur.toFixed(2)})`,
-      `Yearly: ${yearlyKwh.toFixed(0)} kWh (€${yearlyEur.toFixed(2)}) · ${yearlyKgCo2.toFixed(1)} kg CO2e`,
-      `Est. UPS runtime (${cfg.upsWh} Wh): ~${upsMinutes} min`,
+      `Mode: ${cfg.mode === 'measured' ? 'Smart plug (fixed watts)' : 'Estimated from CPU load'}`,
+      `Power draw: ${liveWatts.toFixed(1)} W (24h avg ${avgWatts.toFixed(1)} W)`,
+      `Cyprus ΑΗΚ rate: €${formatRateEur(rate.allInPerKwh)}/kWh`,
+      `Cost: €${monthlyEur.toFixed(2)}/month · €${biMonthlyEur.toFixed(2)} per 2-month bill · €${yearlyEur.toFixed(2)}/year`,
+      `Usage: ${monthlyKwh.toFixed(1)} kWh/month · ${biMonthlyKwh.toFixed(1)} kWh per 2 months`,
     ].join('\n');
     navigator.clipboard
       ?.writeText(text)
@@ -350,17 +355,23 @@ export function PowerView({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-1">
         <div>
-          <div className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)] mb-1.5">
-            <Zap className="w-3.5 h-3.5 accent-text" />
-            <span>
-              Cyprus EAC Tariff 01 · {cfg.mode === 'measured' ? 'Measured plug override' : 'Estimated from CPU load'}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)] mb-1.5">
+            <span className="inline-flex items-center gap-1.5">
+              <Zap className="w-3.5 h-3.5 accent-text" />
+              Cyprus electricity (ΑΗΚ)
             </span>
+            {syncMeta && (
+              <Badge tone={syncMeta.source === 'remote' ? 'green' : 'slate'}>
+                {syncMeta.source === 'remote' ? 'Synced' : 'Bundled'}
+                {syncMeta.month ? ` · ${syncMeta.month}` : ''}
+              </Badge>
+            )}
           </div>
           <h1 className="text-3xl font-semibold tracking-tight text-[var(--text)]">
             Power &amp; Cost
           </h1>
           <p className="text-sm text-[var(--text-muted)] mt-1">
-            Estimate wattage, bi-monthly Cyprus EAC electricity bills, CO₂ footprint, and UPS runtime.
+            A simple estimate of how much electricity your server uses and costs.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -372,87 +383,164 @@ export function PowerView({
             size="sm"
             onClick={() => {
               setCfg(DEFAULT_POWER_CONFIG);
-              toast('Reset to Cyprus EAC 2026 defaults.', 'info');
+              toast('Reset to default estimate.', 'info');
             }}
           >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset defaults
+            <RotateCcw className="w-3.5 h-3.5" /> Reset
           </Button>
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* 3 Simple Hero Numbers */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card className="p-5">
           <div className="flex items-center justify-between text-[var(--text-soft)] mb-3">
-            <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Draw now</span>
-            <Zap className="w-4 h-4 accent-text" />
-          </div>
-          <div className="flex items-baseline gap-1.5 mb-2">
-            <span className="text-3xl font-semibold tabular-nums text-[var(--text)]">{liveWatts.toFixed(1)}</span>
-            <span className="text-sm text-[var(--text-muted)]">W</span>
-          </div>
-          <Meter value={Math.min(100, (liveWatts / Math.max(1, cfg.loadWatts / eff)) * 100)} tone="cyan" />
-          <div className="text-xs text-[var(--text-soft)] mt-2.5 tabular-nums">
-            24h avg {avgWatts.toFixed(1)} W · CPU {Math.round(liveCpuPct)}%
-          </div>
-        </Card>
-
-        <Card className="p-5">
-          <div className="flex items-center justify-between text-[var(--text-soft)] mb-3">
-            <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Bi-monthly bill</span>
+            <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Per month</span>
             <Euro className="w-4 h-4 text-amber-400" />
           </div>
           <div className="flex items-baseline gap-1 mb-2">
-            <span className="text-3xl font-semibold tabular-nums text-[var(--text)]">€{biMonthlyEur.toFixed(2)}</span>
+            <span className="text-4xl font-semibold tabular-nums text-[var(--text)]">€{monthlyEur.toFixed(2)}</span>
           </div>
           <div className="text-xs text-[var(--text-muted)] tabular-nums">
-            €{monthlyEur.toFixed(2)} / mo · €{dailyEur.toFixed(2)} / day
-          </div>
-          <div className="text-xs text-[var(--text-soft)] mt-1.5 tabular-nums">
-            {biMonthlyKwh.toFixed(1)} kWh per 2-month EAC bill
+            €{dailyEur.toFixed(2)} / day · €{yearlyEur.toFixed(2)} / year
           </div>
         </Card>
 
         <Card className="p-5">
           <div className="flex items-center justify-between text-[var(--text-soft)] mb-3">
-            <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Yearly cost</span>
-            <Sparkles className="w-4 h-4 accent-text" />
+            <span className="font-mono text-[11px] uppercase tracking-[0.12em]">2-month ΑΗΚ bill</span>
+            <Euro className="w-4 h-4 accent-text" />
           </div>
           <div className="flex items-baseline gap-1 mb-2">
-            <span className="text-3xl font-semibold tabular-nums text-[var(--text)]">€{yearlyEur.toFixed(2)}</span>
+            <span className="text-4xl font-semibold tabular-nums text-[var(--text)]">€{biMonthlyEur.toFixed(2)}</span>
           </div>
           <div className="text-xs text-[var(--text-muted)] tabular-nums">
-            {yearlyKwh.toFixed(0)} kWh / year
-          </div>
-          <div className="text-xs text-[var(--text-soft)] mt-1.5 tabular-nums">
-            All-in €{formatRateEur(rate.allInPerKwh)} / kWh
+            {biMonthlyKwh.toFixed(1)} kWh · €{formatRateEur(rate.allInPerKwh)} / kWh
           </div>
         </Card>
 
         <Card className="p-5">
           <div className="flex items-center justify-between text-[var(--text-soft)] mb-3">
-            <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Carbon &amp; UPS</span>
-            <Leaf className="w-4 h-4 text-emerald-400" />
+            <span className="font-mono text-[11px] uppercase tracking-[0.12em]">Power right now</span>
+            <Zap className="w-4 h-4 accent-text" />
           </div>
           <div className="flex items-baseline gap-1.5 mb-2">
-            <span className="text-3xl font-semibold tabular-nums text-[var(--text)]">{yearlyKgCo2.toFixed(0)}</span>
-            <span className="text-xs text-[var(--text-muted)]">kg CO₂/yr</span>
+            <span className="text-4xl font-semibold tabular-nums text-[var(--text)]">{liveWatts.toFixed(1)}</span>
+            <span className="text-sm text-[var(--text-muted)]">W</span>
           </div>
-          <div className="text-xs text-[var(--text-muted)] tabular-nums">
-            ~{treesNeeded.toFixed(1)} trees to offset
-          </div>
-          <div className="text-xs text-[var(--text-soft)] mt-1.5 tabular-nums">
-            UPS runtime ~{upsMinutes} min ({cfg.upsWh} Wh)
+          <Meter
+            value={Math.min(100, (liveWatts / Math.max(1, cfg.mode === 'measured' ? Math.max(liveWatts, 100) : cfg.loadWatts / eff)) * 100)}
+            tone="cyan"
+          />
+          <div className="text-xs text-[var(--text-soft)] mt-2.5 tabular-nums">
+            {cfg.mode === 'measured'
+              ? 'Fixed smart-plug number'
+              : `24h avg ${avgWatts.toFixed(1)} W · CPU ${Math.round(liveCpuPct)}%`}
           </div>
         </Card>
       </div>
 
-      {/* 24h Power Draw Chart */}
+      {/* One Simple Question */}
+      <Card>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="text-base font-semibold text-[var(--text)]">Do you have a smart plug?</h2>
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
+              Choose how NEXUS should figure out your server&apos;s watts.
+            </p>
+          </div>
+          <div className="inline-flex p-1 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] self-start">
+            <button
+              type="button"
+              onClick={() => update('mode', 'estimate')}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors',
+                cfg.mode === 'estimate' ? 'accent-btn' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              )}
+            >
+              <Cpu className="w-3.5 h-3.5" /> No, estimate for me
+            </button>
+            <button
+              type="button"
+              onClick={() => update('mode', 'measured')}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors',
+                cfg.mode === 'measured' ? 'accent-btn' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              )}
+            >
+              <Plug className="w-3.5 h-3.5" /> Yes, enter watts
+            </button>
+          </div>
+        </div>
+
+        {cfg.mode === 'estimate' ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap gap-2">
+              {HARDWARE_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() =>
+                    setCfg((prev) => ({
+                      ...prev,
+                      preset: p.id,
+                      idleWatts: p.idle,
+                      loadWatts: p.load,
+                      psuEfficiency: p.eff,
+                    }))
+                  }
+                  className={cn(
+                    'px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors',
+                    cfg.preset === p.id
+                      ? 'accent-pill'
+                      : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                  )}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+              Assumes <strong>{cfg.idleWatts} W</strong> when idle up to <strong>{cfg.loadWatts} W</strong> at full CPU
+              {cfg.extraWatts > 0 ? ` (+${cfg.extraWatts} W for extra drives)` : ''}. At{' '}
+              <strong>{avgWatts.toFixed(1)} W</strong> average running {hours}h/day, that&apos;s{' '}
+              <strong>{monthlyKwh.toFixed(1)} kWh/month</strong> ({biMonthlyKwh.toFixed(1)} kWh per 2-month ΑΗΚ bill).
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-col sm:flex-row sm:items-end gap-4">
+            <div className="w-full sm:w-52">
+              <Field label="Watts on your plug (W)">
+                <input
+                  className="nexus-input tabular-nums text-sm"
+                  type="number"
+                  min={0}
+                  max={3000}
+                  step={0.5}
+                  value={cfg.measuredWatts}
+                  onChange={(e) => update('measuredWatts', Number(e.target.value))}
+                />
+              </Field>
+            </div>
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed pb-1.5">
+              Type the watts shown on your wall meter (e.g. Tapo P110 or Shelly Plug). At{' '}
+              <strong>{avgWatts.toFixed(1)} W</strong> running {hours}h/day, that&apos;s{' '}
+              <strong>{monthlyKwh.toFixed(1)} kWh/month</strong> ({biMonthlyKwh.toFixed(1)} kWh per 2-month ΑΗΚ bill).
+            </p>
+          </div>
+        )}
+      </Card>
+
+      {/* 24h Power Graph */}
       <Card>
         <CardHeader
-          eyebrow="24-hour curve"
-          title="Estimated wall power draw"
-          description="Computed from your server's real CPU samples in NEXUS (approximate unless using a smart plug reading)."
+          eyebrow="Last 24 hours"
+          title="Power used"
+          description={
+            cfg.mode === 'measured'
+              ? 'Flat line because you entered a fixed smart-plug number. Switch to "No, estimate for me" to follow CPU.'
+              : 'Moves up and down automatically with your server CPU.'
+          }
           action={
             <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
               <Badge tone="slate">Min {minWatts.toFixed(1)} W</Badge>
@@ -462,7 +550,7 @@ export function PowerView({
           }
         />
         {powerSeries.length >= 2 ? (
-          <div style={{ width: '100%', height: 220 }}>
+          <div style={{ width: '100%', height: 210 }}>
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={powerSeries} margin={{ top: 10, right: 12, left: -12, bottom: 0 }}>
                 <defs>
@@ -472,8 +560,19 @@ export function PowerView({
                   </linearGradient>
                 </defs>
                 <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
-                <XAxis dataKey="label" tick={{ fill: 'var(--chart-tick)', fontSize: 11 }} axisLine={false} tickLine={false} minTickGap={40} />
-                <YAxis tick={{ fill: 'var(--chart-tick)', fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={(v) => `${v}W`} />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  minTickGap={40}
+                />
+                <YAxis
+                  tick={{ fill: 'var(--chart-tick)', fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(v) => `${v}W`}
+                />
                 <Tooltip
                   contentStyle={{
                     backgroundColor: 'var(--panel)',
@@ -482,328 +581,425 @@ export function PowerView({
                     color: 'var(--text)',
                     fontSize: '12px',
                   }}
-                  formatter={(v: any, name: any) => [name === 'watts' ? `${v} W` : `${v}%`, name === 'watts' ? 'Wall draw' : 'CPU']}
+                  formatter={(v: any, name: any) => [
+                    name === 'watts' ? `${v} W` : `${v}%`,
+                    name === 'watts' ? 'Power' : 'CPU',
+                  ]}
                 />
-                <Area type="monotone" dataKey="watts" stroke="var(--accent)" strokeWidth={1.9} fill="url(#nxPowerGrad)" dot={false} />
+                <Area
+                  type="monotone"
+                  dataKey="watts"
+                  stroke="var(--accent)"
+                  strokeWidth={1.9}
+                  fill="url(#nxPowerGrad)"
+                  dot={false}
+                />
               </AreaChart>
             </ResponsiveContainer>
           </div>
         ) : (
           <div className="py-10 text-center text-sm text-[var(--text-muted)] rounded-xl border border-dashed border-[var(--border-strong)]">
-            Waiting for a couple of CPU metric samples (recorded every minute) to plot your power curve.
+            Waiting for a couple of CPU samples (saved every minute) to draw the chart.
           </div>
         )}
       </Card>
 
-      {/* Calibration + EAC Tariff */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        {/* Hardware Calibration */}
-        <Card>
-          <CardHeader
-            eyebrow="Hardware"
-            title="Power draw calibration"
-            description="Pick a preset, enter idle/peak watts, or override with a Tapo/Shelly/Kill-A-Watt reading."
-            action={
-              <div className="flex items-center p-0.5 rounded-lg bg-[var(--panel-2)] border border-[var(--border)]">
-                {(['estimate', 'measured'] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => update('mode', m)}
-                    className={cn(
-                      'px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors',
-                      cfg.mode === m ? 'accent-btn' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-                    )}
-                  >
-                    {m === 'estimate' ? 'Estimate' : 'Smart plug'}
-                  </button>
-                ))}
-              </div>
-            }
-          />
-          {cfg.mode === 'estimate' ? (
-            <div className="space-y-4">
-              <div className="flex flex-wrap gap-2">
-                {HARDWARE_PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setCfg((prev) => ({ ...prev, preset: p.id, idleWatts: p.idle, loadWatts: p.load, psuEfficiency: p.eff }))}
-                    className={cn(
-                      'px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors',
-                      cfg.preset === p.id ? 'accent-pill' : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
-                    )}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-              <div className="grid grid-cols-2 gap-3 items-start">
-                <Field label="Idle watts (DC)">
-                  <input className="nexus-input tabular-nums" type="number" min={1} max={1000} step={1} value={cfg.idleWatts} onChange={(e) => setCfg((prev) => ({ ...prev, preset: 'custom', idleWatts: Number(e.target.value) }))} />
-                </Field>
-                <Field label="Full load watts (DC)">
-                  <input className="nexus-input tabular-nums" type="number" min={1} max={2000} step={1} value={cfg.loadWatts} onChange={(e) => setCfg((prev) => ({ ...prev, preset: 'custom', loadWatts: Number(e.target.value) }))} />
-                </Field>
-                <Field label="Extra drives / USB (W)" hint="e.g. +6W per 3.5″ HDD">
-                  <input className="nexus-input tabular-nums" type="number" min={0} max={500} step={0.5} value={cfg.extraWatts} onChange={(e) => update('extraWatts', Number(e.target.value))} />
-                </Field>
-                <Field label="PSU efficiency (%)" hint="Gold ≈ 90% · SFF ≈ 85%">
-                  <input className="nexus-input tabular-nums" type="number" min={50} max={99} step={1} value={cfg.psuEfficiency} onChange={(e) => update('psuEfficiency', Number(e.target.value))} />
-                </Field>
-                <Field label="Hours running / day" className="col-span-2">
-                  <div className="flex items-center gap-3">
-                    <input className="flex-1 accent-[var(--accent)]" type="range" min={1} max={24} value={cfg.hoursPerDay} onChange={(e) => update('hoursPerDay', Number(e.target.value))} />
-                    <span className="font-mono text-xs text-[var(--text)] w-12 text-right tabular-nums">{cfg.hoursPerDay}h/d</span>
-                  </div>
-                </Field>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs text-[var(--text-muted)]">
-                <Plug className="w-4 h-4 accent-text shrink-0 mt-0.5" />
-                <span>Enter the real watts shown on your smart plug (e.g. Tapo P110, Shelly Plug, or Kill-A-Watt). PSU losses are already included in wall readings.</span>
-              </div>
-              <div className="grid grid-cols-2 gap-3 items-start">
-                <Field label="Measured wall watts (W)">
-                  <input className="nexus-input tabular-nums" type="number" min={0} max={3000} step={0.5} value={cfg.measuredWatts} onChange={(e) => update('measuredWatts', Number(e.target.value))} />
-                </Field>
-                <Field label="Hours running / day">
-                  <input className="nexus-input tabular-nums" type="number" min={1} max={24} step={0.5} value={cfg.hoursPerDay} onChange={(e) => update('hoursPerDay', Number(e.target.value))} />
-                </Field>
-              </div>
-            </div>
-          )}
-        </Card>
+      {/* Collapsible Advanced Drawer */}
+      <div>
+        <button
+          type="button"
+          onClick={() => setShowDetails((v) => !v)}
+          aria-expanded={showDetails}
+          className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[var(--panel)] border border-[var(--border)] hover:border-[var(--border-strong)] text-sm font-medium text-[var(--text)] cursor-pointer transition-colors"
+        >
+          <span className="inline-flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 accent-text" />
+            {showDetails ? 'Hide ΑΗΚ bill details & extras' : 'Show ΑΗΚ bill details & extras'}
+          </span>
+          <span className="inline-flex items-center gap-2 text-xs font-normal text-[var(--text-muted)]">
+            Rates, extra drives, CO₂, UPS
+            {showDetails ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </span>
+        </button>
 
-        {/* Cyprus EAC Tariff 01 */}
-        <Card>
-          <CardHeader
-            eyebrow="Cyprus · ΑΗΚ"
-            title="EAC Domestic Tariff 01"
-            description="2026 baseline charges (editable to match your latest bill — fuel adjustment changes monthly)."
-            action={
-              <div className="flex items-center p-0.5 rounded-lg bg-[var(--panel-2)] border border-[var(--border)]">
-                {(['eac', 'flat'] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => update('tariffMode', m)}
-                    className={cn(
-                      'px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors',
-                      cfg.tariffMode === m ? 'accent-btn' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-                    )}
-                  >
-                    {m === 'eac' ? 'EAC Breakdown' : 'Flat €/kWh'}
-                  </button>
-                ))}
-              </div>
-            }
-          />
-          {cfg.tariffMode === 'eac' ? (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex items-center gap-2 text-xs text-[var(--text)] cursor-pointer select-none">
+        {showDetails && (
+          <div className="space-y-4 mt-4 animate-in">
+            {/* Tariff + Fine-tune */}
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+              <Card>
+                <CardHeader
+                  eyebrow="Cyprus · ΑΗΚ"
+                  title="EAC Domestic Tariff 01"
+                  description="Line items from your ΑΗΚ bill (auto-updated when synced)."
+                  action={
+                    <div className="flex items-center p-0.5 rounded-lg bg-[var(--panel-2)] border border-[var(--border)]">
+                      {(['eac', 'flat'] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => update('tariffMode', m)}
+                          className={cn(
+                            'px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors',
+                            cfg.tariffMode === m ? 'accent-btn' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                          )}
+                        >
+                          {m === 'eac' ? 'EAC Breakdown' : 'Flat €/kWh'}
+                        </button>
+                      ))}
+                    </div>
+                  }
+                />
+                {cfg.tariffMode === 'eac' ? (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
+                      <label className="inline-flex items-center gap-2 text-xs text-[var(--text)] cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={cfg.autoSyncEac}
+                          onChange={(e) => update('autoSyncEac', e.target.checked)}
+                          className="accent-[var(--accent)]"
+                        />
+                        Auto-sync EAC tariff
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <Button size="sm" variant="ghost" disabled={syncing} onClick={() => syncEacRate(true)}>
+                          <RefreshCw className={cn('w-3.5 h-3.5', syncing && 'animate-spin')} />
+                          {syncing ? 'Syncing…' : 'Sync now'}
+                        </Button>
+                        <a
+                          href={
+                            syncMeta?.sourceUrl ||
+                            'https://www.eac.com.cy/EN/RegulatedActivities/Supply/tariffs/Pages/Fuel-price-adjustment.aspx'
+                          }
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] accent-text hover:underline"
+                        >
+                          EAC <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {FAC_PRESETS.map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() => setCfg((prev) => ({ ...prev, autoSyncEac: false, fuelAdjEur: p.val }))}
+                          className={cn(
+                            'px-2 py-1 rounded-lg text-[11px] font-mono border cursor-pointer',
+                            Math.abs(cfg.fuelAdjEur - p.val) < 0.0002
+                              ? 'accent-pill'
+                              : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)]'
+                          )}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 items-start">
+                      <Field label="Energy (€/kWh)">
+                        <input
+                          className="nexus-input tabular-nums font-mono text-xs"
+                          type="number"
+                          step="0.0001"
+                          min={0}
+                          value={cfg.energyEur}
+                          onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, energyEur: Number(e.target.value) }))}
+                        />
+                      </Field>
+                      <Field label="Network (€/kWh)">
+                        <input
+                          className="nexus-input tabular-nums font-mono text-xs"
+                          type="number"
+                          step="0.0001"
+                          min={0}
+                          value={cfg.networkEur}
+                          onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, networkEur: Number(e.target.value) }))}
+                        />
+                      </Field>
+                      <Field label="Fuel adj. (€/kWh)" hint="2026: ~0.024–0.097">
+                        <input
+                          className="nexus-input tabular-nums font-mono text-xs"
+                          type="number"
+                          step="0.001"
+                          min={-0.1}
+                          max={0.5}
+                          value={cfg.fuelAdjEur}
+                          onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, fuelAdjEur: Number(e.target.value) }))}
+                        />
+                      </Field>
+                      <Field label="PSO (€/kWh)">
+                        <input
+                          className="nexus-input tabular-nums font-mono text-xs"
+                          type="number"
+                          step="0.0001"
+                          min={0}
+                          value={cfg.psoEur}
+                          onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, psoEur: Number(e.target.value) }))}
+                        />
+                      </Field>
+                      <Field label="RES levy (€/kWh)" hint="VAT-exempt">
+                        <input
+                          className="nexus-input tabular-nums font-mono text-xs"
+                          type="number"
+                          step="0.0001"
+                          min={0}
+                          value={cfg.resLevyEur}
+                          onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, resLevyEur: Number(e.target.value) }))}
+                        />
+                      </Field>
+                      <Field label="Grid CO₂ (g/kWh)" hint="CY avg ≈ 505">
+                        <input
+                          className="nexus-input tabular-nums font-mono text-xs"
+                          type="number"
+                          step="5"
+                          min={0}
+                          max={1200}
+                          value={cfg.carbonGPerKwh}
+                          onChange={(e) => update('carbonGPerKwh', Number(e.target.value))}
+                        />
+                      </Field>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border)]">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs text-[var(--text-muted)] mr-1">VAT:</span>
+                        {[5, 9, 19].map((v) => (
+                          <button
+                            key={v}
+                            type="button"
+                            onClick={() => setCfg((prev) => ({ ...prev, autoSyncEac: false, vatPct: v }))}
+                            className={cn(
+                              'px-2.5 py-1 rounded-lg text-xs font-mono border cursor-pointer',
+                              cfg.vatPct === v ? 'accent-pill' : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)]'
+                            )}
+                          >
+                            {v}%
+                          </button>
+                        ))}
+                      </div>
+                      <label className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)] cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={cfg.includeFixed}
+                          onChange={(e) => update('includeFixed', e.target.checked)}
+                          className="accent-[var(--accent)]"
+                        />
+                        Include fixed fees (€8.94 + VAT / 2 mo)
+                      </label>
+                    </div>
+                    <div className="flex items-center justify-between p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
+                      <span className="text-[var(--text-muted)]">Effective all-in rate</span>
+                      <strong className="font-mono text-sm accent-text tabular-nums">€{formatRateEur(rate.allInPerKwh)} / kWh</strong>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Flat all-in rate (€/kWh)">
+                      <input
+                        className="nexus-input tabular-nums font-mono"
+                        type="number"
+                        step="0.005"
+                        min={0}
+                        value={cfg.flatRateEur}
+                        onChange={(e) => update('flatRateEur', Number(e.target.value))}
+                      />
+                    </Field>
+                    <Field label="Grid CO₂ (g/kWh)">
+                      <input
+                        className="nexus-input tabular-nums font-mono"
+                        type="number"
+                        step="5"
+                        min={0}
+                        value={cfg.carbonGPerKwh}
+                        onChange={(e) => update('carbonGPerKwh', Number(e.target.value))}
+                      />
+                    </Field>
+                  </div>
+                )}
+              </Card>
+
+              <Card>
+                <CardHeader
+                  eyebrow="Fine-tune"
+                  title="Hardware & schedule"
+                  description="Only needed if your server has extra spinning drives or doesn't run 24/7."
+                />
+                <div className="grid grid-cols-2 gap-3 items-start">
+                  <Field label="Idle watts (DC)">
                     <input
-                      type="checkbox"
-                      checked={cfg.autoSyncEac}
-                      onChange={(e) => update('autoSyncEac', e.target.checked)}
-                      className="accent-[var(--accent)]"
+                      className="nexus-input tabular-nums"
+                      type="number"
+                      min={1}
+                      max={1000}
+                      step={1}
+                      value={cfg.idleWatts}
+                      onChange={(e) => setCfg((prev) => ({ ...prev, preset: 'custom', idleWatts: Number(e.target.value) }))}
                     />
-                    Auto-sync EAC tariff
-                  </label>
-                  {syncMeta && (
-                    <Badge tone={syncMeta.source === 'remote' ? 'green' : 'slate'}>
-                      {syncMeta.source === 'remote' ? 'Synced' : 'Bundled'}
-                      {syncMeta.month ? ` · ${syncMeta.month}` : ''}
-                    </Badge>
-                  )}
+                  </Field>
+                  <Field label="Full load watts (DC)">
+                    <input
+                      className="nexus-input tabular-nums"
+                      type="number"
+                      min={1}
+                      max={2000}
+                      step={1}
+                      value={cfg.loadWatts}
+                      onChange={(e) => setCfg((prev) => ({ ...prev, preset: 'custom', loadWatts: Number(e.target.value) }))}
+                    />
+                  </Field>
+                  <Field label="Extra drives / USB (W)" hint="e.g. +6W per 3.5″ HDD">
+                    <input
+                      className="nexus-input tabular-nums"
+                      type="number"
+                      min={0}
+                      max={500}
+                      step={0.5}
+                      value={cfg.extraWatts}
+                      onChange={(e) => update('extraWatts', Number(e.target.value))}
+                    />
+                  </Field>
+                  <Field label="PSU efficiency (%)" hint="Gold ≈ 90% · SFF ≈ 85%">
+                    <input
+                      className="nexus-input tabular-nums"
+                      type="number"
+                      min={50}
+                      max={99}
+                      step={1}
+                      value={cfg.psuEfficiency}
+                      onChange={(e) => update('psuEfficiency', Number(e.target.value))}
+                    />
+                  </Field>
+                  <Field label="Hours running / day" className="col-span-2">
+                    <div className="flex items-center gap-3">
+                      <input
+                        className="flex-1 accent-[var(--accent)]"
+                        type="range"
+                        min={1}
+                        max={24}
+                        value={cfg.hoursPerDay}
+                        onChange={(e) => update('hoursPerDay', Number(e.target.value))}
+                      />
+                      <span className="font-mono text-xs text-[var(--text)] w-12 text-right tabular-nums">{cfg.hoursPerDay}h/d</span>
+                    </div>
+                  </Field>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Button size="sm" variant="ghost" disabled={syncing} onClick={() => syncEacRate(true)}>
-                    <RefreshCw className={cn('w-3.5 h-3.5', syncing && 'animate-spin')} />
-                    {syncing ? 'Syncing…' : 'Sync now'}
-                  </Button>
-                  <a
-                    href={syncMeta?.sourceUrl || 'https://www.eac.com.cy/EN/RegulatedActivities/Supply/tariffs/Pages/Fuel-price-adjustment.aspx'}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] accent-text hover:underline"
-                  >
-                    EAC <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {FAC_PRESETS.map((p) => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    onClick={() => setCfg((prev) => ({ ...prev, autoSyncEac: false, fuelAdjEur: p.val }))}
-                    className={cn(
-                      'px-2 py-1 rounded-lg text-[11px] font-mono border cursor-pointer',
-                      Math.abs(cfg.fuelAdjEur - p.val) < 0.0002 ? 'accent-pill' : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)]'
-                    )}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 items-start">
-                <Field label="Energy (€/kWh)">
-                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.0001" min={0} value={cfg.energyEur} onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, energyEur: Number(e.target.value) }))} />
-                </Field>
-                <Field label="Network (€/kWh)">
-                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.0001" min={0} value={cfg.networkEur} onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, networkEur: Number(e.target.value) }))} />
-                </Field>
-                <Field label="Fuel adj. (€/kWh)" hint="2026: ~0.024–0.097">
-                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.001" min={-0.1} max={0.5} value={cfg.fuelAdjEur} onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, fuelAdjEur: Number(e.target.value) }))} />
-                </Field>
-                <Field label="PSO (€/kWh)">
-                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.0001" min={0} value={cfg.psoEur} onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, psoEur: Number(e.target.value) }))} />
-                </Field>
-                <Field label="RES levy (€/kWh)" hint="VAT-exempt">
-                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="0.0001" min={0} value={cfg.resLevyEur} onChange={(e) => setCfg((prev) => ({ ...prev, autoSyncEac: false, resLevyEur: Number(e.target.value) }))} />
-                </Field>
-                <Field label="Grid CO₂ (g/kWh)" hint="CY avg ≈ 505">
-                  <input className="nexus-input tabular-nums font-mono text-xs" type="number" step="5" min={0} max={1200} value={cfg.carbonGPerKwh} onChange={(e) => update('carbonGPerKwh', Number(e.target.value))} />
-                </Field>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border)]">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs text-[var(--text-muted)] mr-1">VAT:</span>
-                  {[5, 9, 19].map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      onClick={() => setCfg((prev) => ({ ...prev, autoSyncEac: false, vatPct: v }))}
-                      className={cn(
-                        'px-2.5 py-1 rounded-lg text-xs font-mono border cursor-pointer',
-                        cfg.vatPct === v ? 'accent-pill' : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)]'
-                      )}
-                    >
-                      {v}%
-                    </button>
-                  ))}
-                </div>
-                <label className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)] cursor-pointer select-none">
-                  <input type="checkbox" checked={cfg.includeFixed} onChange={(e) => update('includeFixed', e.target.checked)} className="accent-[var(--accent)]" />
-                  Include fixed fees (€8.94 + VAT / 2 mo)
-                </label>
-              </div>
-              <div className="flex items-center justify-between p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-xs">
-                <span className="text-[var(--text-muted)]">Effective all-in rate</span>
-                <strong className="font-mono text-sm accent-text tabular-nums">€{formatRateEur(rate.allInPerKwh)} / kWh</strong>
-              </div>
-              <div className="text-[11px] text-[var(--text-soft)] leading-relaxed">
-                Sanity check: <strong>14.3 W</strong> continuous idle draw = <strong>10.4 kWh/mo</strong> = <strong>20.9 kWh</strong> per 2-month bill (~<strong>€3.51/mo</strong> without fixed fees at Dec 2026 rates). If your server has extra HDDs or higher wall draw, switch to <strong>Smart plug</strong> above.
-              </div>
+              </Card>
             </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Flat all-in rate (€/kWh)">
-                <input className="nexus-input tabular-nums font-mono" type="number" step="0.005" min={0} value={cfg.flatRateEur} onChange={(e) => update('flatRateEur', Number(e.target.value))} />
-              </Field>
-              <Field label="Grid CO₂ (g/kWh)">
-                <input className="nexus-input tabular-nums font-mono" type="number" step="5" min={0} value={cfg.carbonGPerKwh} onChange={(e) => update('carbonGPerKwh', Number(e.target.value))} />
-              </Field>
-            </div>
-          )}
-        </Card>
-      </div>
 
-      {/* Goodies Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Per-guest split */}
-        <Card>
-          <CardHeader eyebrow="Attribution" title="Active CPU share by guest" description="Splits active CPU watts above idle across running VMs & containers." />
-          {guestRows.length ? (
-            <div className="space-y-3">
-              {guestRows.slice(0, 6).map(({ g, share, watts, monthEur }) => (
-                <div key={g.id || `${g.type}:${g.node}:${g.vmid}`} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs gap-2">
-                    <span className="font-medium text-[var(--text)] truncate">{g.name || `${g.type.toUpperCase()} ${g.vmid}`}</span>
-                    <span className="font-mono text-[var(--text-muted)] tabular-nums shrink-0">
-                      {watts.toFixed(1)}W · €{monthEur.toFixed(2)}/mo
-                    </span>
+            {/* Extras Grid */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <Card>
+                <CardHeader
+                  eyebrow="Guests"
+                  title="Which uses more power?"
+                  description="Splits active CPU watts across running VMs & containers."
+                />
+                {guestRows.length ? (
+                  <div className="space-y-3">
+                    {guestRows.slice(0, 6).map(({ g, share, watts, monthEur }) => (
+                      <div key={g.id || `${g.type}:${g.node}:${g.vmid}`} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs gap-2">
+                          <span className="font-medium text-[var(--text)] truncate">{g.name || `${g.type.toUpperCase()} ${g.vmid}`}</span>
+                          <span className="font-mono text-[var(--text-muted)] tabular-nums shrink-0">
+                            {watts.toFixed(1)}W · €{monthEur.toFixed(2)}/mo
+                          </span>
+                        </div>
+                        <Meter value={share} tone="cyan" />
+                      </div>
+                    ))}
                   </div>
-                  <Meter value={share} tone="cyan" />
+                ) : (
+                  <p className="text-xs text-[var(--text-muted)]">No running guests reported.</p>
+                )}
+              </Card>
+
+              <Card>
+                <CardHeader
+                  eyebrow="Savings"
+                  title="What if you used less?"
+                  description="Yearly savings per extra watt trimmed."
+                />
+                <div className="divide-y divide-[var(--border)] text-xs">
+                  {[2, 5, 10, 15, 25].map((w) => {
+                    const savedKwh = (w * hours * 365) / 1000;
+                    const savedEur = savedKwh * rate.allInPerKwh;
+                    const savedKg = (savedKwh * Math.max(0, cfg.carbonGPerKwh)) / 1000;
+                    return (
+                      <div key={w} className="flex items-center justify-between py-2.5 tabular-nums">
+                        <span className="text-[var(--text)] font-medium">Save {w} W</span>
+                        <span className="font-mono text-emerald-400">
+                          €{savedEur.toFixed(2)}/yr · {savedKg.toFixed(1)} kg CO₂
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-xs text-[var(--text-muted)]">No running guests reported.</p>
-          )}
-        </Card>
+              </Card>
 
-        {/* Savings what-if */}
-        <Card>
-          <CardHeader eyebrow="What-if" title="Power savings calculator" description="Yearly savings if you trim watts via C-states, powertop, or drive spindown." />
-          <div className="divide-y divide-[var(--border)] text-xs">
-            {[2, 5, 10, 15, 25].map((w) => {
-              const savedKwh = (w * hours * 365) / 1000;
-              const savedEur = savedKwh * rate.allInPerKwh;
-              const savedKg = (savedKwh * Math.max(0, cfg.carbonGPerKwh)) / 1000;
-              return (
-                <div key={w} className="flex items-center justify-between py-2.5 tabular-nums">
-                  <span className="text-[var(--text)] font-medium">Save {w} W</span>
-                  <span className="font-mono text-emerald-400">
-                    €{savedEur.toFixed(2)}/yr · {savedKg.toFixed(1)} kg CO₂
-                  </span>
+              <Card>
+                <CardHeader
+                  eyebrow="Battery backup"
+                  title="UPS runtime"
+                  description="Rough runtime during a power cut."
+                  action={<BatteryCharging className="w-4 h-4 accent-text" />}
+                />
+                <div className="space-y-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {UPS_PRESETS.map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => update('upsWh', p.wh)}
+                        className={cn(
+                          'px-2.5 py-1 rounded-lg text-xs border cursor-pointer',
+                          cfg.upsWh === p.wh ? 'accent-pill' : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)]'
+                        )}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Battery (Wh)">
+                      <input
+                        className="nexus-input tabular-nums text-xs"
+                        type="number"
+                        min={50}
+                        max={10000}
+                        value={cfg.upsWh}
+                        onChange={(e) => update('upsWh', Number(e.target.value))}
+                      />
+                    </Field>
+                    <Field label="Inverter eff. (%)">
+                      <input
+                        className="nexus-input tabular-nums text-xs"
+                        type="number"
+                        min={50}
+                        max={98}
+                        value={cfg.upsEfficiency}
+                        onChange={(e) => update('upsEfficiency', Number(e.target.value))}
+                      />
+                    </Field>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-center">
+                    <div className="font-mono text-[11px] uppercase text-[var(--text-soft)]">Est. runtime</div>
+                    <div className="text-xl font-semibold tabular-nums accent-text mt-1">
+                      {upsMinutes >= 60 ? `${Math.floor(upsMinutes / 60)}h ${upsMinutes % 60}m` : `~${upsMinutes} min`}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-soft)] mt-0.5">at {liveWatts.toFixed(1)} W</div>
+                  </div>
                 </div>
-              );
-            })}
-          </div>
-        </Card>
+              </Card>
+            </div>
 
-        {/* UPS Runtime */}
-        <Card>
-          <CardHeader
-            eyebrow="Outage buffer"
-            title="UPS runtime estimator"
-            description="Approximate battery runtime at current draw."
-            action={<BatteryCharging className="w-4 h-4 accent-text" />}
-          />
-          <div className="space-y-3">
-            <div className="flex flex-wrap gap-1.5">
-              {UPS_PRESETS.map((p) => (
-                <button
-                  key={p.label}
-                  type="button"
-                  onClick={() => update('upsWh', p.wh)}
-                  className={cn(
-                    'px-2.5 py-1 rounded-lg text-xs border cursor-pointer',
-                    cfg.upsWh === p.wh ? 'accent-pill' : 'bg-[var(--panel-2)] border-[var(--border)] text-[var(--text-muted)]'
-                  )}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Battery (Wh)">
-                <input className="nexus-input tabular-nums text-xs" type="number" min={50} max={10000} value={cfg.upsWh} onChange={(e) => update('upsWh', Number(e.target.value))} />
-              </Field>
-              <Field label="Inverter eff. (%)">
-                <input className="nexus-input tabular-nums text-xs" type="number" min={50} max={98} value={cfg.upsEfficiency} onChange={(e) => update('upsEfficiency', Number(e.target.value))} />
-              </Field>
-            </div>
-            <div className="p-3.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] text-center">
-              <div className="font-mono text-[11px] uppercase text-[var(--text-soft)]">Estimated runtime</div>
-              <div className="text-2xl font-semibold tabular-nums accent-text mt-1">
-                {upsMinutes >= 60 ? `${Math.floor(upsMinutes / 60)}h ${upsMinutes % 60}m` : `~${upsMinutes} min`}
-              </div>
-              <div className="text-[11px] text-[var(--text-soft)] mt-0.5">at {liveWatts.toFixed(1)} W current draw</div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-soft)] leading-relaxed px-1">
+              <Leaf className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>
+                Est. carbon footprint: <strong>{yearlyKgCo2.toFixed(0)} kg CO₂/yr</strong> (~{treesNeeded.toFixed(1)} trees). Cyprus ΑΗΚ defaults use 2026 baseline rates (5% VAT through Mar 31, 2027). Saved locally in your browser.
+              </span>
             </div>
           </div>
-        </Card>
-      </div>
-
-      {/* Footer note */}
-      <div className="text-[11px] text-[var(--text-soft)] leading-relaxed px-1">
-        Note: Cyprus EAC Domestic Tariff 01 defaults reflect 2026 baseline charges (5% temporary VAT through Mar 31, 2027; FAC fluctuates monthly). Carbon intensity defaults to 2025 annual avg (505 g CO₂e/kWh; use ~652 g for thermal evening peaks or ~320 g during sunny midday solar). All figures are saved locally in your browser and are estimates unless calibrated with a wall power meter.
+        )}
       </div>
     </div>
   );
