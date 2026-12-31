@@ -1,5 +1,5 @@
 export type SurfaceTheme = 'dark' | 'oled' | 'light';
-export type AccentId = 'indigo' | 'cyan' | 'emerald' | 'amber' | 'rose' | 'sky';
+export type AccentId = 'sage' | 'sand' | 'stone' | 'moss' | 'clay' | 'mist';
 export type DensityMode = 'comfortable' | 'compact';
 
 export const ACCENTS: {
@@ -8,24 +8,24 @@ export const ACCENTS: {
   swatch: string;
   secondary: string;
 }[] = [
-  { id: 'indigo', label: 'Indigo', swatch: '#6366f1', secondary: '#22d3ee' },
-  { id: 'cyan', label: 'Cyan', swatch: '#22d3ee', secondary: '#34d399' },
-  { id: 'emerald', label: 'Emerald', swatch: '#10b981', secondary: '#38bdf8' },
-  { id: 'sky', label: 'Ocean', swatch: '#38bdf8', secondary: '#818cf8' },
-  { id: 'amber', label: 'Amber', swatch: '#f59e0b', secondary: '#fb7185' },
-  { id: 'rose', label: 'Rose', swatch: '#f43f5e', secondary: '#a78bfa' },
+  { id: 'sage', label: 'Sage', swatch: '#7fa68a', secondary: '#c7b89c' },
+  { id: 'sand', label: 'Sand', swatch: '#c79f74', secondary: '#dfd0b8' },
+  { id: 'stone', label: 'Stone', swatch: '#a9aba4', secondary: '#d5d6cf' },
+  { id: 'moss', label: 'Moss', swatch: '#6d8f73', secondary: '#a7b88d' },
+  { id: 'clay', label: 'Clay', swatch: '#be8070', secondary: '#dfb4a8' },
+  { id: 'mist', label: 'Mist', swatch: '#7d98a6', secondary: '#b9c6cc' },
 ];
 
 export const SURFACES: { id: SurfaceTheme; label: string; preview: string }[] = [
-  { id: 'dark', label: 'Slate Dark', preview: '#0b0e16' },
-  { id: 'oled', label: 'Midnight OLED', preview: '#000000' },
-  { id: 'light', label: 'Pearl Light', preview: '#f4f6fa' },
+  { id: 'dark', label: 'Warm Dark', preview: '#121312' },
+  { id: 'oled', label: 'Carbon', preview: '#050504' },
+  { id: 'light', label: 'Warm Paper', preview: '#f6f4ef' },
 ];
 
 const SURFACE_META_BG: Record<SurfaceTheme, string> = {
-  dark: '#0b0e16',
-  oled: '#000000',
-  light: '#f4f6fa',
+  dark: '#121312',
+  oled: '#050504',
+  light: '#f6f4ef',
 };
 
 export function loadSurface(): SurfaceTheme {
@@ -45,7 +45,7 @@ export function loadAccent(): AccentId {
   } catch {
     // ignore storage errors
   }
-  return 'indigo';
+  return 'sage';
 }
 
 export function loadDensity(): DensityMode {

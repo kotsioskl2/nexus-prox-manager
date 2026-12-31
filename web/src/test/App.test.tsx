@@ -59,6 +59,6 @@ describe('App boot lifecycle', () => {
     });
 
     render(<App />);
-    expect(await screen.findByRole('heading', { name: /Overview/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /Homelab overview/i })).toBeInTheDocument();
   });
 });

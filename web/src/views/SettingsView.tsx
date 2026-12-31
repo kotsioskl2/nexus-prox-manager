@@ -25,7 +25,7 @@ export function SettingsView({
   refreshIntervalMs,
   onChangeRefreshInterval,
   surface = 'dark',
-  accent = 'indigo',
+  accent = 'sage',
   density = 'comfortable',
   onChangeSurface = () => {},
   onChangeAccent = () => {},
@@ -216,7 +216,7 @@ export function SettingsView({
                     className="w-7 h-7 rounded-full border border-white/20 shadow-inner"
                     style={{ background: s.preview }}
                   />
-                  {s.id === 'oled' ? 'OLED' : s.id === 'dark' ? 'Dark' : 'Light'}
+                  {s.id === 'oled' ? 'Carbon' : s.id === 'dark' ? 'Dark' : 'Paper'}
                 </button>
               ))}
             </div>
@@ -424,7 +424,7 @@ export function SettingsView({
             }
           />
           <div className="space-y-3">
-            <pre className="dark-surface p-3 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-[11px] font-mono text-cyan-200 overflow-x-auto whitespace-pre-wrap break-all">
+            <pre className="dark-surface p-3 rounded-xl bg-[#10110f] border border-[var(--border-strong)] text-[11px] font-mono text-[#c9d6cb] overflow-x-auto whitespace-pre-wrap break-all">
               {updateCmd}
             </pre>
             <Button
@@ -453,7 +453,7 @@ export function SettingsView({
               </Button>
             }
           />
-          <pre className="dark-surface p-3 rounded-xl bg-[#070a10] border border-[var(--border-strong)] text-[11px] font-mono text-cyan-200 overflow-x-auto whitespace-pre-wrap break-all">
+          <pre className="dark-surface p-3 rounded-xl bg-[#10110f] border border-[var(--border-strong)] text-[11px] font-mono text-[#c9d6cb] overflow-x-auto whitespace-pre-wrap break-all">
             {RESET_PW_CMD}
           </pre>
           <div className="flex items-center gap-2 text-[11px] text-[var(--text-soft)] mt-2.5">

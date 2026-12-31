@@ -64,11 +64,11 @@ export function CpuMemoryChart({
         <AreaChart data={data} margin={{ top: 10, right: 12, left: -16, bottom: 0 }}>
           <defs>
             <linearGradient id={cpuGradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.32} />
+              <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.18} />
               <stop offset="100%" stopColor="var(--accent)" stopOpacity={0} />
             </linearGradient>
             <linearGradient id={memGradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--accent-2)" stopOpacity={0.25} />
+              <stop offset="0%" stopColor="var(--accent-2)" stopOpacity={0.16} />
               <stop offset="100%" stopColor="var(--accent-2)" stopOpacity={0} />
             </linearGradient>
           </defs>
@@ -97,8 +97,8 @@ export function CpuMemoryChart({
             }}
             formatter={(value: any, name: any) => [`${value ?? '—'}%`, name === 'cpu' ? 'CPU' : 'Memory']}
           />
-          <Area type="monotone" dataKey="cpu" stroke="var(--accent)" strokeWidth={2.2} fill={`url(#${cpuGradId})`} dot={false} connectNulls />
-          <Area type="monotone" dataKey="memory" stroke="var(--accent-2)" strokeWidth={2.2} fill={`url(#${memGradId})`} dot={false} connectNulls />
+          <Area type="monotone" dataKey="cpu" stroke="var(--accent)" strokeWidth={1.9} fill={`url(#${cpuGradId})`} dot={false} connectNulls />
+          <Area type="monotone" dataKey="memory" stroke="var(--accent-2)" strokeWidth={1.9} fill={`url(#${memGradId})`} dot={false} connectNulls />
         </AreaChart>
       </ResponsiveContainer>
     </div>
@@ -143,7 +143,7 @@ export function StorageAreaChart({
         <AreaChart data={data} margin={{ top: 10, right: 12, left: -4, bottom: 0 }}>
           <defs>
             <linearGradient id={diskGradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.32} />
+              <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.18} />
               <stop offset="100%" stopColor="var(--accent)" stopOpacity={0} />
             </linearGradient>
           </defs>
@@ -171,7 +171,7 @@ export function StorageAreaChart({
             }}
             formatter={(value: any) => [formatBytes(value), 'Used']}
           />
-          <Area type="monotone" dataKey="used" stroke="var(--accent)" strokeWidth={2.2} fill={`url(#${diskGradId})`} dot={false} connectNulls />
+          <Area type="monotone" dataKey="used" stroke="var(--accent)" strokeWidth={1.9} fill={`url(#${diskGradId})`} dot={false} connectNulls />
         </AreaChart>
       </ResponsiveContainer>
     </div>

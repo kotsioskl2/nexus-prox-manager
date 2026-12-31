@@ -9,14 +9,14 @@ export function BrandMark({ size = 34 }: { size?: number }) {
       style={{
         width: size,
         height: size,
-        background: 'linear-gradient(135deg, var(--accent), var(--accent-2))',
-        boxShadow: 'var(--accent-shadow)',
+        background: 'var(--accent-soft)',
+        borderColor: 'var(--accent-border)',
       }}
-      className="shrink-0 rounded-[11px] flex items-center justify-center gap-[3px] -rotate-3"
+      className="shrink-0 rounded-[11px] border flex items-center justify-center gap-[3px]"
     >
-      <span className="w-[3px] h-[13px] rounded-full bg-white/95 -skew-y-12" />
-      <span className="w-[3px] h-[17px] rounded-full bg-white/80 -skew-y-12" />
-      <span className="w-[3px] h-[9px] rounded-full bg-white/60 -skew-y-12" />
+      <span className="w-[3px] h-[12px] rounded-full" style={{ background: 'var(--accent)' }} />
+      <span className="w-[3px] h-[17px] rounded-full" style={{ background: 'var(--accent-strong)' }} />
+      <span className="w-[3px] h-[9px] rounded-full" style={{ background: 'var(--accent-2)' }} />
     </div>
   );
 }
@@ -74,7 +74,7 @@ export function LoginView({
         className="pointer-events-none fixed inset-0"
         style={{
           background:
-            'radial-gradient(760px 440px at 50% 10%, var(--glow-1), transparent 65%), radial-gradient(520px 360px at 80% 90%, var(--glow-2), transparent 65%)',
+            'radial-gradient(840px 480px at 50% 8%, var(--glow-1), transparent 70%)',
         }}
       />
       <form

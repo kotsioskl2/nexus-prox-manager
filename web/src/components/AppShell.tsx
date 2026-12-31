@@ -332,7 +332,7 @@ export function AppShell({
                               className="w-4 h-4 rounded-full border border-white/20"
                               style={{ background: s.preview }}
                             />
-                            {s.id === 'oled' ? 'OLED' : s.id === 'dark' ? 'Dark' : 'Light'}
+                            {s.id === 'oled' ? 'Carbon' : s.id === 'dark' ? 'Dark' : 'Paper'}
                           </button>
                         ))}
                       </div>

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.15.2 — Calm warm palette & quieter UX polish — 2026-12-31
+- Replaced the cold blue/indigo default palette with a calm warm charcoal (`#121312`), carbon (`#050504`), and warm alabaster paper (`#f6f4ef`) surface system plus 6 muted low-strain accents (`Sage` default, `Sand`, `Stone`, `Moss`, `Clay`, `Mist`).
+- Removed neon blur blobs, glossy button gradients, and hard accent glows; softened meters (`4px`), chart strokes/fills, brand mark, login backdrop, and Overview header for a calmer day-to-day experience.
+
 ## 2.15.1 — Fix black screen on boot (React hook order) & data: font CSP — 2026-12-31
 - Fixed React error #310 (`Rendered more hooks than during the previous render`) caused by `refreshStatus` `useCallback` appearing after early `if (!booted)` / `if (authNeeded)` returns in `web/src/App.tsx`.
 - Added `data:` to `font-src` CSP directive in `src/server.js` so Vite-inlined `.woff2` font subsets load with zero CSP warnings.

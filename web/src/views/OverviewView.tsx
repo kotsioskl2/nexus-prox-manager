@@ -121,38 +121,40 @@ export function OverviewView({
 
   return (
     <div className="space-y-6 animate-in">
-      {/* Hero Status & Quick Jump */}
-      <div className="nexus-card p-5 sm:p-6 relative overflow-hidden">
-        <div
-          className="pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full blur-3xl opacity-35"
-          style={{ background: 'var(--accent)' }}
-        />
-        <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full accent-pill text-[11px] font-mono mb-2.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-              {status?.demo ? 'Preview mode' : `Proxmox VE${overview?.version?.version ? ` ${overview.version.version}` : ''} · Live`}
-            </div>
-            <h1 className="text-3xl font-bold tracking-tight text-[var(--text)]">
-              Overview<span className="accent-text">.</span>
-            </h1>
-            <p className="text-sm text-[var(--text-muted)] mt-1">
-              {status?.demo
-                ? 'Sample homelab metrics shown — connect your API token for live control.'
-                : `${nodes.length} node${nodes.length === 1 ? '' : 's'} · ${vms.filter((v) => isRunning(v.status)).length}/${vms.length} VMs · ${cts.filter((c) => isRunning(c.status)).length}/${cts.length} LXCs active`}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="font-mono text-[11px] text-[var(--text-soft)] mr-1">
-              {lastUpdated ? `Updated ${formatClock(lastUpdated)}` : 'Loading…'}
+      {/* Calm Status & Quick Actions Header */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-2">
+        <div>
+          <div className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)] mb-1.5">
+            <span className="w-2 h-2 rounded-full bg-emerald-400/90" />
+            <span>
+              {status?.demo ? 'Preview mode' : `Proxmox VE${overview?.version?.version ? ` ${overview.version.version}` : ''} · Online`}
             </span>
-            <Button variant="secondary" size="sm" onClick={() => onOpenOps('backups')}>
-              <ShieldCheck className="w-3.5 h-3.5" /> Backups
-            </Button>
-            <Button variant="primary" size="sm" onClick={() => onNavigate('compute')}>
-              Manage guests <ArrowRight className="w-3.5 h-3.5" />
-            </Button>
+            {primaryNode?.node && (
+              <>
+                <span className="opacity-40">·</span>
+                <span className="font-mono text-[11px]">{primaryNode.node}</span>
+              </>
+            )}
           </div>
+          <h1 className="text-3xl font-semibold tracking-tight text-[var(--text)]">
+            Homelab overview
+          </h1>
+          <p className="text-sm text-[var(--text-muted)] mt-1">
+            {status?.demo
+              ? 'Sample homelab metrics shown — connect your API token for live control.'
+              : `${vms.filter((v) => isRunning(v.status)).length} of ${vms.length} VMs · ${cts.filter((c) => isRunning(c.status)).length} of ${cts.length} containers running`}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-mono text-[11px] text-[var(--text-soft)] mr-1">
+            {lastUpdated ? `Updated ${formatClock(lastUpdated)}` : 'Loading…'}
+          </span>
+          <Button variant="secondary" size="sm" onClick={() => onOpenOps('backups')}>
+            <ShieldCheck className="w-3.5 h-3.5" /> Backups
+          </Button>
+          <Button variant="primary" size="sm" onClick={() => onNavigate('compute')}>
+            Manage guests <ArrowRight className="w-3.5 h-3.5" />
+          </Button>
         </div>
       </div>
 
