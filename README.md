@@ -49,9 +49,19 @@ NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homel
 
 NEXUS deliberately does **not** expose a Proxmox host shell, arbitrary Docker `exec`, disk formatting, storage-pool creation/deletion, firewall/SDN/network editing, guest deletion, backup overwrite/auto-deletion, Docker container/volume deletion or automatic Compose rollback. See [docs-ROADMAP.md](docs-ROADMAP.md) and [docs-SECURITY.md](docs-SECURITY.md).
 
-## One-command live installation
+## One-command installation and auto-update
 
 Requires Docker Engine and the Docker Compose v2 plugin on the Docker LXC.
+
+### Fastest — pull straight from GitHub (no `git clone`)
+
+Downloads the latest `main` release directly into `/opt/nexus`, preserves any existing `.env`, CA certs, and `nexus_data` volume, and either rebuilds automatically (if already in live mode) or launches `./install.sh` (on first install):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/quick-install.sh | bash
+```
+
+*(If the repository is private, run `export GITHUB_TOKEN=YOUR_READ_ONLY_TOKEN` first and add `-H "Authorization: Bearer $GITHUB_TOKEN"` to `curl`, or use Option A/B below.)*
 
 ### Option A — Deploy from your local PC
 

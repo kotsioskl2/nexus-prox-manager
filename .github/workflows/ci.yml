@@ -18,6 +18,6 @@ jobs:
         run: |
           for file in src/*.js public/*.js; do node --check "$file"; done
       - name: Shell syntax
-        run: bash -n install.sh run.sh setup-live.sh publish-github.sh deploy-to-lxc.sh scripts/release-check.sh
+        run: bash -n install.sh quick-install.sh run.sh setup-live.sh publish-github.sh deploy-to-lxc.sh scripts/release-check.sh
       - name: Test suite
         run: npm test

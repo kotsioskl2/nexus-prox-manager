@@ -21,7 +21,7 @@ jobs:
       - name: Test
         run: npm test
       - name: Validate shell scripts
-        run: bash -n install.sh run.sh setup-live.sh publish-github.sh deploy-to-lxc.sh scripts/release-check.sh
+        run: bash -n install.sh quick-install.sh run.sh setup-live.sh publish-github.sh deploy-to-lxc.sh scripts/release-check.sh
       - name: Package source archives
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
