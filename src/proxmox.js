@@ -3,6 +3,17 @@ import https from 'node:https';
 import { URLSearchParams } from 'node:url';
 import { config } from './config.js';
 
+let cachedCaPath = '';
+let cachedCaPem = null;
+function getCaCert() {
+  if (!config.caFile) return null;
+  if (config.caFile !== cachedCaPath || !cachedCaPem) {
+    cachedCaPem = fs.readFileSync(config.caFile);
+    cachedCaPath = config.caFile;
+  }
+  return cachedCaPem;
+}
+
 function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders = {} } = {}) {
   return new Promise((resolve, reject) => {
     const target = new URL(`/api2/json${path}`, config.pveUrl);
@@ -21,7 +32,7 @@ function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders =
       method,
       headers,
       timeout: config.requestTimeoutMs,
-      ...(config.caFile ? { ca: fs.readFileSync(config.caFile) } : {}),
+      ...(config.caFile ? { ca: getCaCert() } : {}),
     };
     const request = https.request(target, options, (response) => {
       let raw = '';

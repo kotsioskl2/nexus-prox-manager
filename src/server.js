@@ -18,6 +18,8 @@ import { listBackupPolicies, createBackupPolicy, updateBackupPolicy, deleteBacku
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '../public');
+let appVersion = '0.0.0';
+try { appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')).version || appVersion; } catch { /* ignore */ }
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 const MAX_BODY_BYTES = 16 * 1024;
 const loginAttempts = new Map();
@@ -77,7 +79,10 @@ function sameOrigin(req) {
 }
 
 function serveStatic(req, res, pathname) {
-  const requested = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1));
+  let decoded;
+  try { decoded = decodeURIComponent(pathname.slice(1)); }
+  catch { res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Bad request'); }
+  const requested = pathname === '/' ? 'index.html' : decoded;
   const file = path.resolve(publicDir, requested);
   if (!file.startsWith(`${publicDir}${path.sep}`) && file !== path.join(publicDir, 'index.html')) {
     res.writeHead(403); return res.end('Forbidden');
@@ -94,7 +99,7 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
 
   if (pathname === '/api/health' && req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, mode: config.mode, app: 'NEXUS Server Manager' });
+    return sendJson(res, 200, { ok: true, mode: config.mode, app: 'NEXUS Server Manager', version: appVersion });
   }
 
   if (pathname === '/api/auth/login' && req.method === 'POST') {

@@ -30,6 +30,10 @@ test('demo API exposes overview, node inventory and safe simulated operations', 
       await delay(100);
     }
     assert.ok(ready, 'server did not start');
+    const health = await (await fetch(`${base}/api/health`)).json();
+    assert.equal(health.version, '2.14.0');
+    const malformed = await fetch(`${base}/%E0%A4%A`);
+    assert.equal(malformed.status, 400);
     const page = await (await fetch(`${base}/`)).text();
     assert.match(page, /Scheduled backups/);
     assert.match(page, /Create a virtual machine or LXC/);

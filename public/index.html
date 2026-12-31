@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=2.14.0">
 </head>
 <body>
   <div class="app-shell">
@@ -320,11 +320,11 @@
       <div class="eyebrow">PRIVATE HOMELAB ACCESS</div>
       <h2>Welcome back<span class="heading-period">.</span></h2>
       <p>Sign in to manage your Proxmox environment.</p>
-      <label>Username<input id="login-username" autocomplete="username" value="admin" required></label>
-      <label>Password<input id="login-password" type="password" autocomplete="current-password" required></label>
+      <label>Username<input id="login-username" autocomplete="username" placeholder="Enter username" required></label>
+      <label>Password<div class="password-field"><input id="login-password" type="password" autocomplete="current-password" placeholder="Enter password" required><button class="password-toggle" id="login-password-toggle" type="button" aria-label="Show password" aria-pressed="false">Show</button></div></label>
       <button class="primary-button" type="submit">Sign in <span>→</span></button>
-      <div class="login-error" id="login-error"></div>
-      <small>Your Proxmox API token is never entered here.</small>
+      <div class="login-error" id="login-error" role="alert"></div>
+      <div class="login-meta"><small>Your Proxmox API token is never entered here.</small><span class="login-version" id="login-version">v2.14.0</span></div>
     </form>
   </div>
   <div class="modal-backdrop" id="resource-details-modal" hidden>
@@ -336,14 +336,23 @@
 
   <div class="modal-backdrop" id="confirm-modal" hidden>
     <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-      <div class="confirm-symbol">!</div><h3 id="confirm-title">Confirm action</h3><p id="confirm-message">Are you sure?</p>
-      <div class="confirm-actions"><button class="outline-button" id="cancel-action">Cancel</button><button class="danger-button" id="confirm-action">Confirm</button></div>
+      <div class="confirm-symbol" aria-hidden="true">!</div>
+      <h3 id="confirm-title">Confirm action</h3>
+      <p id="confirm-message">Are you sure?</p>
+      <label class="confirm-input-wrap" id="confirm-input-wrap" hidden>
+        <span id="confirm-input-label">Type the confirmation phrase to continue</span>
+        <input id="confirm-input" type="text" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="confirm-actions">
+        <button class="outline-button" id="cancel-action" type="button">Cancel</button>
+        <button class="danger-button" id="confirm-action" type="button">Confirm</button>
+      </div>
     </section>
   </div>
 
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" crossorigin="anonymous">
-  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js" defer crossorigin="anonymous"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js" defer crossorigin="anonymous"></script>
-  <script src="/app.js" defer></script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" integrity="sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP" crossorigin="anonymous">
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js" integrity="sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/" defer crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js" integrity="sha384-iF+jqbuti4XlB64clWgFWYEscb+UnSRv3VgVikGYZu+otNFnSHr7y7NcKfBnGizn" defer crossorigin="anonymous"></script>
+  <script src="/app.js?v=2.14.0" defer></script>
 </body>
 </html>

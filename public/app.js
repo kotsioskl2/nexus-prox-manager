@@ -106,13 +106,21 @@ async function api(path, options = {}) {
   return data;
 }
 function showLogin() {
+  const userInput = $('#login-username');
+  if (!userInput.value) {
+    try { userInput.value = localStorage.getItem('nexus_last_user') || ''; } catch { /* ignore storage errors */ }
+  }
   $('#login-screen').hidden = false;
-  $('#login-password').focus();
+  (userInput.value ? $('#login-password') : userInput).focus();
 }
 function hideLogin() {
   $('#login-screen').hidden = true;
   $('#login-error').textContent = '';
-  $('#login-password').value = '';
+  const pwd = $('#login-password');
+  pwd.value = '';
+  pwd.type = 'password';
+  const toggle = $('#login-password-toggle');
+  if (toggle) { toggle.textContent = 'Show'; toggle.setAttribute('aria-pressed', 'false'); toggle.setAttribute('aria-label', 'Show password'); }
 }
 function setView(view) {
   state.activeView = view;
@@ -889,7 +897,8 @@ async function handleAutomationAction(event) {
     catch (error) { showToast(error.message, 'error'); }
   }
   if (remove) {
-    if (!window.confirm('Delete this scheduled backup policy? This does not delete any existing backups.')) return;
+    const ok = await askConfirm({ title: 'Delete backup schedule?', message: 'This removes the recurring backup schedule. Existing backups are not deleted.', confirmLabel: 'Delete schedule', tone: 'danger' });
+    if (!ok) return;
     try { await api(`/api/automation/backup-policies/${encodeURIComponent(remove.dataset.policyDelete)}`, { method: 'DELETE' }); await loadAutomation(); showToast('Backup schedule deleted.'); }
     catch (error) { showToast(error.message, 'error'); }
   }
@@ -1156,9 +1165,8 @@ async function submitRestore(event) {
   try { await runRestorePreflight(); }
   catch (error) { showToast(error.message, 'error'); return; }
   const phrase = `RESTORE ${newVmid}`;
-  const confirmation = window.prompt(`Compatibility checks passed. This creates a NEW ${type.toUpperCase()} guest ${newVmid} from backup of guest ${sourceVmid}. It may use substantial storage.\n\nType ${phrase} to continue.`);
+  const confirmation = await askConfirm({ title: `Restore to new guest ${newVmid}?`, message: `Compatibility checks passed. This creates a NEW ${type.toUpperCase()} guest ${newVmid} from backup of guest ${sourceVmid}. It may use substantial storage.`, confirmLabel: 'Restore guest', tone: 'primary', expectedText: phrase });
   if (confirmation === null) return;
-  if (confirmation !== phrase) return showToast(`Confirmation did not match ${phrase}.`, 'error');
   try {
     await api(`/api/nodes/${encodeURIComponent(node)}/restore`, { method: 'POST', body: JSON.stringify({ type, archive, newVmid, storage, confirmation }) });
     showToast(state.status?.demo ? 'Demo restore simulated; no guest was created.' : `Restore task accepted for new guest ${newVmid}.`);
@@ -1308,12 +1316,18 @@ async function handleComposeAction(event) {
   const name = button.dataset.composeProject;
   let confirmation = '';
   if (action === 'down') {
-    confirmation = window.prompt(`This will stop and remove the containers and default network for Compose project “${name}”. Named volumes and bind-mounted data are not removed.\n\nType DOWN ${name} to continue.`);
-    if (confirmation === null) return;
-    if (confirmation !== `DOWN ${name}`) return showToast(`Confirmation must be DOWN ${name}.`, 'error');
+    const phrase = `DOWN ${name}`;
+    const result = await askConfirm({ title: `Stop Compose stack “${name}”?`, message: `This stops and removes the containers and default network for “${name}”. Named volumes and bind-mounted data are not removed.`, confirmLabel: 'Stop stack', tone: 'danger', expectedText: phrase });
+    if (result === null) return;
+    confirmation = result;
   } else if (action === 'update') {
-    if (!window.confirm(`Update Compose project “${name}”? NEXUS will validate the Compose file, pull configured images, then recreate changed services. Volumes and orphan containers will not be removed.`)) return;
-  } else if (!window.confirm(`${action === 'up' ? 'Deploy or update' : 'Pull images for'} Compose project “${name}”?`)) return;
+    const ok = await askConfirm({ title: `Update Compose stack “${name}”?`, message: 'NEXUS will validate the Compose file, pull configured images, then recreate changed services. Volumes and orphan containers will not be removed.', confirmLabel: 'Update stack', tone: 'primary' });
+    if (!ok) return;
+  } else {
+    const label = action === 'up' ? 'Deploy / up' : 'Pull images';
+    const ok = await askConfirm({ title: `${action === 'up' ? 'Deploy or update' : 'Pull images for'} “${name}”?`, message: `Run Compose ${action} for project “${name}”.`, confirmLabel: label, tone: 'primary' });
+    if (!ok) return;
+  }
   button.disabled = true;
   try {
     const result = await api(`/api/docker/compose/projects/${encodeURIComponent(name)}/${action}`, { method: 'POST', body: JSON.stringify({ confirmation }) });
@@ -1324,6 +1338,7 @@ async function handleComposeAction(event) {
 }
 
 function showDockerConfirm({ id, action, name }) {
+  resetConfirmModal();
   state.pendingAction = { kind: 'docker', id, action, name };
   const words = { start: 'start', stop: 'gracefully stop', restart: 'restart' };
   $('#confirm-title').textContent = `${action[0].toUpperCase()}${action.slice(1)} ${name}?`;
@@ -1688,7 +1703,8 @@ async function submitClone(event) {
   if (!node || !type || !vmid) return;
   if (!Number.isInteger(newVmid) || newVmid < 100 || newVmid > 999999999 || newVmid === Number(vmid)) { showToast('Choose a valid, different VM/CT ID.', 'error'); return; }
   if (!/^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(name) || name.length > 63) { showToast('Use a valid 1–63 character host name with letters, numbers and internal hyphens.', 'error'); return; }
-  if (!window.confirm(`Create a full clone of guest ${vmid} as ${name} (ID ${newVmid})? This allocates additional disk storage and VM resources.`)) return;
+  const ok = await askConfirm({ title: `Clone guest ${vmid}?`, message: `Create a full clone of guest ${vmid} as ${name} (ID ${newVmid}). This allocates additional disk storage and VM resources.`, confirmLabel: 'Create full clone', tone: 'primary' });
+  if (!ok) return;
   const button = $('button[type="submit"]', event.currentTarget);
   button.disabled = true;
   try {
@@ -1704,9 +1720,9 @@ async function rollbackSnapshot(snapshot) {
   const content = $('#resource-details-content');
   const { node, type, vmid } = content.dataset;
   if (!node || !type || !vmid) return;
-  const confirmation = window.prompt(`Rolling back snapshot “${snapshot}” will replace the current state of guest ${vmid}.\n\nType ROLLBACK ${vmid} to proceed.`);
+  const phrase = `ROLLBACK ${vmid}`;
+  const confirmation = await askConfirm({ title: `Roll back guest ${vmid}?`, message: `Rolling back snapshot “${snapshot}” will replace the current state of guest ${vmid}.`, confirmLabel: 'Roll back', tone: 'danger', expectedText: phrase });
   if (confirmation === null) return;
-  if (confirmation !== `ROLLBACK ${vmid}`) { showToast(`Confirmation did not match ROLLBACK ${vmid}.`, 'error'); return; }
   try {
     await api(`/api/resources/${encodeURIComponent(node)}/${type}/${vmid}/snapshots/${encodeURIComponent(snapshot)}/rollback`, { method: 'POST', body: JSON.stringify({ confirmation }) });
     showToast(state.status?.demo ? 'Demo rollback simulated; guest state was not changed.' : 'Snapshot rollback task accepted by Proxmox.');
@@ -1739,8 +1755,12 @@ async function submitBackup(event) {
     const storage = $('#backup-storage').value;
     if (!storage) throw new Error('Choose a backup destination.');
     const mode = $('#backup-mode').value;
-    if (mode === 'stop' && !window.confirm('Stop mode will stop the guest for the backup. Continue?')) return;
-    if (!window.confirm(`Start a Proxmox backup for guest ${guest.vmid} to ${storage} using ${mode} mode?`)) return;
+    if (mode === 'stop') {
+      const stopOk = await askConfirm({ title: `Stop guest ${guest.vmid} for backup?`, message: 'Stop mode will power off the guest before backing it up. Continue?', confirmLabel: 'Use stop mode', tone: 'danger' });
+      if (!stopOk) return;
+    }
+    const backupOk = await askConfirm({ title: `Start backup for guest ${guest.vmid}?`, message: `Back up guest ${guest.vmid} to ${storage} using ${mode} mode.`, confirmLabel: 'Start backup', tone: 'primary' });
+    if (!backupOk) return;
     await api(`/api/nodes/${encodeURIComponent(guest.node)}/backup`, { method: 'POST', body: JSON.stringify({ vmid: guest.vmid, storage, mode, compress: 'zstd' }) });
     showToast(state.status?.demo ? 'Demo backup simulated; no change was made to Proxmox.' : 'Backup task accepted by Proxmox.');
     await loadOperations();
@@ -1845,7 +1865,8 @@ async function submitGuestCreate(event) {
   if (type === 'qemu') { input.iso = $('#create-iso').value; input.ostype = $('#create-ostype').value; }
   else { input.template = $('#create-template').value; input.swap = Number($('#create-swap').value); input.sshPublicKeys = $('#create-ssh-keys').value.trim(); input.rootPassword = $('#create-root-password').value; }
   if (catalog.usedIds?.includes(input.vmid)) return showToast(`Guest ID ${input.vmid} is already in use.`, 'error');
-  if (!window.confirm(`Create ${type === 'qemu' ? 'VM' : 'LXC'} ${input.name} (ID ${input.vmid}) on ${catalog.node}?\n\n${input.cores} CPU · ${input.memory} MB RAM · ${input.diskGb} GB disk · ${input.storage} · ${input.bridge}\n\nThe new guest will be created stopped. This allocates storage and system resources.`)) return;
+  const ok = await askConfirm({ title: `Create ${type === 'qemu' ? 'VM' : 'LXC'} ${input.name}?`, message: `ID ${input.vmid} on ${catalog.node}\n${input.cores} CPU · ${input.memory} MB RAM · ${input.diskGb} GB disk · ${input.storage} · ${input.bridge}\n\nThe new guest will be created stopped. This allocates storage and system resources.`, confirmLabel: `Create ${type === 'qemu' ? 'VM' : 'LXC'}`, tone: 'primary' });
+  if (!ok) return;
   const button = $('button[type="submit"]', event.currentTarget);
   button.disabled = true;
   try {
@@ -1908,16 +1929,81 @@ async function refreshData(silent = false) {
     $('#refresh-button').style.opacity = '1';
   }
 }
+let confirmDialog = null;
+function resetConfirmModal() {
+  if (confirmDialog) {
+    const { resolve, expectedText } = confirmDialog;
+    confirmDialog = null;
+    resolve(expectedText ? null : false);
+  }
+  const wrap = $('#confirm-input-wrap');
+  const input = $('#confirm-input');
+  const button = $('#confirm-action');
+  wrap.hidden = true;
+  input.value = '';
+  input.classList.remove('is-match');
+  button.disabled = false;
+  delete button.dataset.tone;
+}
+function closeConfirmModal(accepted = false) {
+  const modal = $('#confirm-modal');
+  if (confirmDialog) {
+    const { resolve, expectedText } = confirmDialog;
+    const value = $('#confirm-input').value.trim();
+    if (accepted && expectedText && value !== expectedText) return;
+    confirmDialog = null;
+    modal.hidden = true;
+    $('#confirm-input-wrap').hidden = true;
+    $('#confirm-input').value = '';
+    $('#confirm-input').classList.remove('is-match');
+    $('#confirm-action').disabled = false;
+    resolve(expectedText ? (accepted ? value : null) : Boolean(accepted));
+    return;
+  }
+  modal.hidden = true;
+  state.pendingAction = null;
+}
+function askConfirm({ title, message, confirmLabel = 'Confirm', cancelLabel = 'Cancel', tone = 'danger', expectedText = '' }) {
+  resetConfirmModal();
+  state.pendingAction = null;
+  $('#confirm-title').textContent = title;
+  $('#confirm-message').textContent = message;
+  $('#confirm-action').textContent = confirmLabel;
+  $('#cancel-action').textContent = cancelLabel;
+  $('#confirm-action').dataset.tone = tone;
+  const wrap = $('#confirm-input-wrap');
+  const input = $('#confirm-input');
+  const button = $('#confirm-action');
+  if (expectedText) {
+    $('#confirm-input-label').textContent = `Type ${expectedText} to confirm`;
+    input.placeholder = expectedText;
+    input.value = '';
+    input.classList.remove('is-match');
+    wrap.hidden = false;
+    button.disabled = true;
+  } else {
+    wrap.hidden = true;
+    button.disabled = false;
+  }
+  $('#confirm-modal').hidden = false;
+  setTimeout(() => (expectedText ? input : button).focus(), 0);
+  return new Promise(resolve => {
+    confirmDialog = { resolve, expectedText };
+  });
+}
 function showConfirm({ node, type, vmid, action, name }) {
+  resetConfirmModal();
   state.pendingAction = { node, type, vmid, action };
   const words = { start: 'start', shutdown: 'gracefully shut down', reboot: 'reboot' };
   $('#confirm-title').textContent = `${action[0].toUpperCase()}${action.slice(1)} ${name}?`;
   $('#confirm-message').textContent = `This will ${words[action] || action} ${name} (ID ${vmid}) on node ${node}. The request will be sent to Proxmox.`;
+  $('#cancel-action').textContent = 'Cancel';
   $('#confirm-modal').hidden = false;
   $('#confirm-action').textContent = action === 'start' ? 'Start' : action === 'reboot' ? 'Reboot' : 'Shut down';
   $('#confirm-action').dataset.tone = action;
 }
 async function executePendingAction() {
+  if (confirmDialog) return closeConfirmModal(true);
   if (!state.pendingAction) return;
   const item = state.pendingAction;
   const button = $('#confirm-action');
@@ -1952,7 +2038,13 @@ function onActionClick(button) {
 
 async function boot() {
   try {
-    await api('/api/health');
+    const health = await api('/api/health');
+    if (health?.version) {
+      const footVer = $('.sidebar-foot span');
+      if (footVer) footVer.textContent = `v${health.version}`;
+      const loginVer = $('#login-version');
+      if (loginVer) loginVer.textContent = `v${health.version}`;
+    }
     state.status = await api('/api/status');
     hideLogin();
     await refreshData(true);
@@ -2116,8 +2208,36 @@ $('#automation-alert-list').addEventListener('click', handleAlertAction);
 $('#restore-backup-storage').addEventListener('change', loadBackups);
 $('#restore-archive').addEventListener('change', () => { const selected = $('#restore-archive').selectedOptions[0]; if (selected?.dataset.type) $('#restore-type').value = selected.dataset.type; });
 $('#confirm-action').addEventListener('click', executePendingAction);
-$('#cancel-action').addEventListener('click', () => { $('#confirm-modal').hidden = true; state.pendingAction = null; });
-$('#confirm-modal').addEventListener('click', event => { if (event.target === $('#confirm-modal')) { $('#confirm-modal').hidden = true; state.pendingAction = null; } });
+$('#cancel-action').addEventListener('click', () => closeConfirmModal(false));
+$('#confirm-modal').addEventListener('click', event => { if (event.target === $('#confirm-modal')) closeConfirmModal(false); });
+$('#confirm-input').addEventListener('input', event => {
+  if (!confirmDialog?.expectedText) return;
+  const matched = event.target.value.trim() === confirmDialog.expectedText;
+  event.target.classList.toggle('is-match', matched);
+  $('#confirm-action').disabled = !matched;
+});
+$('#confirm-input').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && confirmDialog?.expectedText && !$('#confirm-action').disabled) {
+    event.preventDefault();
+    closeConfirmModal(true);
+  }
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  if (!$('#confirm-modal').hidden) { closeConfirmModal(false); return; }
+  const detailsModal = $('#resource-details-modal');
+  if (detailsModal && !detailsModal.hidden) detailsModal.hidden = true;
+});
+$('#login-password-toggle').addEventListener('click', () => {
+  const input = $('#login-password');
+  const toggle = $('#login-password-toggle');
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  toggle.textContent = show ? 'Hide' : 'Show';
+  toggle.setAttribute('aria-pressed', String(show));
+  toggle.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+  input.focus();
+});
 $('#all-resources').addEventListener('click', event => {
   const open = event.target.closest('[data-open-resource]');
   if (open) return showResourceDetails(open.dataset.openResource);
@@ -2169,7 +2289,9 @@ $('#login-form').addEventListener('submit', async event => {
   button.disabled = true;
   $('#login-error').textContent = '';
   try {
-    await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ username: $('#login-username').value, password: $('#login-password').value }) });
+    const username = $('#login-username').value.trim();
+    await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password: $('#login-password').value }) });
+    try { localStorage.setItem('nexus_last_user', username); } catch { /* ignore storage errors */ }
     hideLogin();
     await boot();
   } catch (error) { $('#login-error').textContent = error.message; }

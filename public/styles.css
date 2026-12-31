@@ -169,15 +169,56 @@
 @media (max-width: 640px) { .diagnostics-panel .config-list > div { display: grid; gap: 5px; } .diagnostics-panel .config-list strong { max-width: 100%; text-align: left; } }
 
 /* Authentication overlay: keep it above the app and respect the hidden state. */
-.login-screen{position:fixed;inset:0;z-index:110;display:grid;place-items:center;padding:24px;background:rgba(3,8,14,.88);backdrop-filter:blur(10px)}
+.login-screen{position:fixed;inset:0;z-index:110;display:grid;place-items:center;padding:24px;background:radial-gradient(640px 420px at 50% 18%,rgba(104,215,232,.09),transparent 65%),rgba(3,8,14,.9);backdrop-filter:blur(12px)}
 .login-screen[hidden]{display:none!important}
-.login-card{width:min(100%,400px);display:grid;gap:14px;padding:32px;background:linear-gradient(145deg,#152131,#0f1926);border:1px solid #34495e;border-radius:18px;box-shadow:0 24px 80px rgba(0,0,0,.55)}
+.login-card{width:min(100%,410px);display:grid;gap:14px;padding:34px 32px 28px;background:linear-gradient(155deg,#162335,#0e1825);border:1px solid #334960;border-radius:18px;box-shadow:0 28px 90px rgba(0,0,0,.6);animation:loginRise .22s ease-out}
+@keyframes loginRise{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
 .login-card h2{margin:0;font-size:28px;letter-spacing:-.8px}
-.login-card p{margin:0 0 5px;color:#91a5b9;font-size:12px;line-height:1.55}
-.login-card label{display:grid;gap:7px;color:#91a5b9;font-size:10px}
-.login-card input{width:100%;min-height:42px;padding:10px 12px;border:1px solid #304357;border-radius:8px;background:#0a131e;color:#e3edf6;font:12px 'DM Sans',sans-serif}
-.login-card input:focus{outline:1px solid var(--cyan);border-color:var(--cyan)}
-.login-card button{justify-content:center;margin-top:3px}
-.login-card>small{color:#71869b;font-size:9px;line-height:1.5}
-.login-error{min-height:0;color:#ff9696;font-size:10px}
+.login-card p{margin:0 0 4px;color:#93a7bb;font-size:12px;line-height:1.55}
+.login-card label{display:grid;gap:7px;color:#9bb0c5;font-size:10px;font-weight:600;letter-spacing:.2px}
+.login-card input{width:100%;min-height:44px;padding:10px 12px;border:1px solid #304357;border-radius:9px;background:#0a131e;color:#e3edf6;font:13px 'DM Sans',sans-serif;transition:border-color .15s ease,box-shadow .15s ease}
+.login-card input:focus{outline:none;border-color:var(--cyan);box-shadow:0 0 0 3px rgba(104,215,232,.16)}
+.password-field{position:relative;display:flex;align-items:center}
+.password-field input{padding-right:64px}
+.password-toggle{position:absolute;right:6px;min-height:32px;padding:0 10px;border:1px solid transparent;border-radius:7px;background:transparent;color:#8ea6bd;font:11px 'DM Mono',monospace;letter-spacing:.2px;transition:color .15s ease,background .15s ease}
+.password-toggle:hover{color:var(--cyan);background:rgba(104,215,232,.08)}
+.login-card button[type="submit"]{justify-content:center;min-height:44px;margin-top:4px;font-weight:700}
+.login-meta{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:4px;border-top:1px solid rgba(52,73,94,.45)}
+.login-meta small{color:#778da3;font-size:9px;line-height:1.5}
+.login-version{flex:none;padding:3px 7px;border:1px solid #2b3f54;border-radius:999px;color:#7f96ad;font:9px 'DM Mono',monospace;letter-spacing:.3px}
+.login-error{min-height:0;padding:8px 10px;border:1px solid rgba(244,119,119,.35);border-radius:8px;background:rgba(244,119,119,.08);color:#ff9e9e;font-size:11px;line-height:1.45}
 .login-error:empty{display:none}
+
+/* Global polish: focus rings, tabular numbers, scrollbars, and custom confirm dialog. */
+*{scrollbar-width:thin;scrollbar-color:#2b4054 transparent}
+*::-webkit-scrollbar{width:8px;height:8px}
+*::-webkit-scrollbar-track{background:transparent}
+*::-webkit-scrollbar-thumb{background:#26394c;border-radius:999px}
+*::-webkit-scrollbar-thumb:hover{background:#34506a}
+:is(button,a,input,select,textarea):focus-visible{outline:2px solid rgba(104,215,232,.68);outline-offset:2px}
+.metric-value,.metric-grid,.nav-count,.resource-table,.resource-detail-cell strong,.storage-summary,.docker-summary-grid,.pbs-summary{font-variant-numeric:tabular-nums}
+.panel{transition:border-color .16s ease,box-shadow .16s ease}
+.topbar{position:sticky;top:0;z-index:15;background:rgba(10,15,24,.78);backdrop-filter:blur(12px)}
+.confirm-dialog{width:min(100%,440px)}
+.confirm-dialog p{white-space:pre-line;line-height:1.55}
+.confirm-input-wrap{display:grid;gap:7px;margin:14px 0 4px;text-align:left;color:#9bb0c5;font-size:11px}
+.confirm-input-wrap[hidden]{display:none!important}
+.confirm-input-wrap input{width:100%;min-height:42px;padding:10px 12px;border:1px solid #34495e;border-radius:9px;background:#09121d;color:#eef4fb;font:12px 'DM Mono',monospace;transition:border-color .15s ease,box-shadow .15s ease}
+.confirm-input-wrap input.is-match{border-color:var(--green);box-shadow:0 0 0 3px rgba(87,214,154,.14)}
+.confirm-actions button{min-height:40px}
+#confirm-action[data-tone="start"],#confirm-action[data-tone="primary"]{background:linear-gradient(135deg,#2bb2c9,#1e8ca4);border-color:rgba(104,215,232,.45);color:#04151a}
+#confirm-action[data-tone="reboot"]{background:rgba(242,189,102,.18);border-color:rgba(242,189,102,.45);color:#ffd58d}
+#confirm-action:disabled{opacity:.4;cursor:not-allowed}
+@media(max-width:640px){
+  .login-screen{padding:16px}
+  .login-card{padding:26px 20px 22px;border-radius:16px}
+  .confirm-dialog{padding:20px 18px}
+  .confirm-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .confirm-actions button{min-height:44px;width:100%;justify-content:center}
+  .mobile-nav{padding-bottom:calc(8px + env(safe-area-inset-bottom));backdrop-filter:blur(14px)}
+  .main-content{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+  button,select,input,textarea{scroll-margin-bottom:96px}
+}
+@media(prefers-reduced-motion:reduce){
+  *{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
