@@ -5,6 +5,7 @@ import {
   Cpu,
   HardDrive,
   LayoutDashboard,
+  PackagePlus,
   RefreshCw,
   Search,
   Server,
@@ -65,6 +66,7 @@ export function CommandPalette({
     const base: PaletteItem[] = [
       { id: 'v-overview', group: 'Pages', label: 'Overview', hint: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" />, run: () => onNavigate('overview') },
       { id: 'v-compute', group: 'Pages', label: 'VMs & Containers', hint: 'Compute', icon: <Cpu className="w-4 h-4" />, run: () => onNavigate('compute') },
+      { id: 'v-templates', group: 'Pages', label: 'Templates', hint: 'Create a container · upload a template', icon: <PackagePlus className="w-4 h-4" />, run: () => onNavigate('templates') },
       { id: 'v-docker', group: 'Pages', label: 'Docker', hint: 'Containers & stacks', icon: <Box className="w-4 h-4" />, run: () => onNavigate('docker') },
       { id: 'v-storage', group: 'Pages', label: 'Storage', hint: 'Pools & runway', icon: <HardDrive className="w-4 h-4" />, run: () => onNavigate('storage') },
       { id: 'v-power', group: 'Pages', label: 'Power & Cost', hint: 'Cyprus EAC bill & UPS', icon: <Zap className="w-4 h-4" />, run: () => onNavigate('power') },

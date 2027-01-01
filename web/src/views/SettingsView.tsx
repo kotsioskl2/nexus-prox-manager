@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { api, triggerUnauthorized } from '../lib/api';
 import { cn } from '../lib/format';
+import { copyText } from '../lib/clipboard';
 import { ACCENTS, SURFACES, type AccentId, type DensityMode, type SurfaceTheme } from '../lib/theme';
 import { Badge, Button, Card, CardHeader } from '../components/ui';
 import type { ConfirmOptions, DiagnosticsResponse, StatusResponse } from '../types';
@@ -179,9 +180,11 @@ export function SettingsView({
   }
 
   function copyResetCmd() {
-    navigator.clipboard?.writeText(RESET_PW_CMD)
-      .then(() => toast('Password reset command copied — run it in Proxmox host shell.'))
-      .catch(() => toast('Could not copy automatically — select the command below.', 'info'));
+    copyText(RESET_PW_CMD).then((copied) =>
+      copied
+        ? toast('Password reset command copied — run it in Proxmox host shell.')
+        : toast('Could not copy automatically — select the command below.', 'info')
+    );
   }
 
   const updateCmd =
@@ -447,10 +450,9 @@ export function SettingsView({
               size="sm"
               variant="secondary"
               onClick={() =>
-                navigator.clipboard
-                  ?.writeText(updateCmd)
-                  .then(() => toast('Update command copied.'))
-                  .catch(() => toast('Copy the command above manually.', 'info'))
+                copyText(updateCmd).then((copied) =>
+                  copied ? toast('Update command copied.') : toast('Copy the command above manually.', 'info')
+                )
               }
             >
               <Copy className="w-3.5 h-3.5" /> Copy update command

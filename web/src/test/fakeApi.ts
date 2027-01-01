@@ -4,7 +4,9 @@ import { vi } from 'vitest';
 export class Failure {
   constructor(
     public error: string,
-    public status = 502
+    public status = 502,
+    /** Anything else in the answer. */
+    public more: object = {}
   ) {}
 }
 
@@ -18,7 +20,7 @@ export function fakeApi(routes: Record<string, unknown>) {
     const route = key === undefined ? new Failure(`No fake answer for ${url}`, 404) : routes[key];
     const value = typeof route === 'function' ? await route(url, init) : route;
     const failed = value instanceof Failure;
-    return new Response(JSON.stringify(failed ? { error: value.error } : value), {
+    return new Response(JSON.stringify(failed ? { error: value.error, ...value.more } : value), {
       status: failed ? value.status : 200,
       headers: { 'content-type': 'application/json' },
     });

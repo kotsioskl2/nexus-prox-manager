@@ -1,6 +1,7 @@
 export type ViewId =
   | 'overview'
   | 'compute'
+  | 'templates'
   | 'docker'
   | 'storage'
   | 'power'

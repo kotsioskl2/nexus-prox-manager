@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 
@@ -61,6 +61,26 @@ describe('App boot lifecycle', () => {
     expect(await screen.findByRole('heading', { name: /Homelab overview/i })).toBeInTheDocument();
     expect(screen.getAllByText('Preview mode').length).toBeGreaterThan(0);
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('App menu', () => {
+  it('opens Templates from "More" on a phone', async () => {
+    fakeNexus({
+      '/api/nodes/pve/templates': () => json({ templates: [], storages: [], enableCommand: '', errors: [] }),
+      '/api/nodes/pve/templates/library': () => json({ items: [] }),
+      '/api/nodes/pve/templates/rights': () => json({ missing: [], command: '', canDelete: false, version: '9.1', terminal: true }),
+      '/api/deployments': () => json({ deployments: [] }),
+    });
+    render(<App />);
+    const bar = within(await screen.findByRole('navigation', { name: 'Mobile navigation' }));
+    expect(bar.getAllByRole('button').map((button) => button.textContent)).toEqual(['Home', 'Compute', 'Docker', 'Ops', 'More']);
+    fireEvent.click(bar.getByRole('button', { name: 'More' }));
+    const sheet = within(screen.getByRole('dialog', { name: 'More navigation' }));
+    fireEvent.click(sheet.getByRole('button', { name: 'Templates' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Templates' })).toBeInTheDocument();
+    expect(await screen.findByText('pveam update')).toBeInTheDocument();
+    window.location.hash = '';
   });
 });
 

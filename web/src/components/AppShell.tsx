@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  PackagePlus,
   Palette,
   RefreshCw,
   Search,
@@ -46,6 +47,7 @@ export const CONNECTION_STYLE: Record<ConnectionState, { label: string; dot: str
 const NAV_ITEMS: { id: ViewId; label: string; short: string; icon: React.ComponentType<{ className?: string }>; section: 'main' | 'more' }[] = [
   { id: 'overview', label: 'Overview', short: 'Home', icon: LayoutDashboard, section: 'main' },
   { id: 'compute', label: 'VMs & Containers', short: 'Compute', icon: Cpu, section: 'main' },
+  { id: 'templates', label: 'Templates', short: 'Templates', icon: PackagePlus, section: 'main' },
   { id: 'docker', label: 'Docker', short: 'Docker', icon: Box, section: 'main' },
   { id: 'storage', label: 'Storage', short: 'Storage', icon: HardDrive, section: 'main' },
   { id: 'power', label: 'Power & Cost', short: 'Power', icon: Zap, section: 'main' },
@@ -55,9 +57,14 @@ const NAV_ITEMS: { id: ViewId; label: string; short: string; icon: React.Compone
   { id: 'settings', label: 'Settings', short: 'Settings', icon: Settings, section: 'more' },
 ];
 
+/** The phone shows these at the bottom and everything else behind "More". */
+const BOTTOM_BAR: ViewId[] = ['overview', 'compute', 'docker', 'operations'];
+const MORE_VIEWS = NAV_ITEMS.map((item) => item.id).filter((id) => !BOTTOM_BAR.includes(id));
+
 const VIEW_TITLES: Record<ViewId, string> = {
   overview: 'Overview',
   compute: 'VMs & Containers',
+  templates: 'Templates',
   docker: 'Docker',
   storage: 'Storage',
   power: 'Power & Cost',
@@ -560,7 +567,7 @@ export function AppShell({
         className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border)] bg-[var(--panel)]/95 backdrop-blur-lg pb-safe"
       >
         <div className="grid grid-cols-5 h-[62px] px-1">
-          {(['overview', 'compute', 'docker', 'operations'] as ViewId[]).map((id) => {
+          {BOTTOM_BAR.map((id) => {
             const item = NAV_ITEMS.find((i) => i.id === id)!;
             const Icon = item.icon;
             const active = view === id;
@@ -587,7 +594,7 @@ export function AppShell({
             onClick={() => setMoreOpen((v) => !v)}
             className={cn(
               'flex flex-col items-center justify-center gap-1 rounded-xl mx-0.5 my-1 text-[11px] font-medium transition-colors cursor-pointer',
-              moreOpen || ['storage', 'power', 'activity', 'services', 'settings'].includes(view)
+              moreOpen || MORE_VIEWS.includes(view)
                 ? 'text-cyan-300 bg-cyan-400/10'
                 : 'text-[var(--text-muted)]'
             )}
@@ -610,7 +617,7 @@ export function AppShell({
           >
             <div className="w-10 h-1 rounded-full bg-slate-500/35 mx-auto mb-4" />
             <div className="grid grid-cols-2 gap-2.5">
-              {(['storage', 'power', 'activity', 'services', 'settings'] as ViewId[]).map((id) => {
+              {MORE_VIEWS.map((id) => {
                 const item = NAV_ITEMS.find((i) => i.id === id)!;
                 const Icon = item.icon;
                 const active = view === id;

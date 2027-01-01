@@ -24,6 +24,7 @@ import {
   YAxis,
 } from 'recharts';
 import { cn, formatDateTime, formatPercent, pickPrimaryNode, withGaps } from '../lib/format';
+import { copyText } from '../lib/clipboard';
 import {
   DAYS_PER_MONTH,
   DEFAULT_POWER_CONFIG,
@@ -197,10 +198,7 @@ export function PowerView({
       `Cost: €${cost.monthlyEur.toFixed(2)}/month · €${cost.biMonthlyEur.toFixed(2)} per 2-month bill · €${cost.yearlyEur.toFixed(2)}/year`,
       `Usage: ${cost.monthlyKwh.toFixed(1)} kWh/month · ${cost.biMonthlyKwh.toFixed(1)} kWh per 2 months`,
     ].join('\n');
-    navigator.clipboard
-      ?.writeText(text)
-      .then(() => toast('Power summary copied.'))
-      .catch(() => toast('Could not copy automatically.', 'info'));
+    copyText(text).then((copied) => toast(copied ? 'Power summary copied.' : 'Could not copy automatically.', copied ? 'success' : 'info'));
   }
 
   return (

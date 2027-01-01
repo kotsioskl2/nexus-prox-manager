@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { Monitor, Plug, Terminal, Unplug } from 'lucide-react';
 import { api } from '../lib/api';
+import { TerminalInput } from './TerminalInput';
 import { Badge, Button } from './ui';
 
 export function GuestTerminal({
@@ -12,12 +13,14 @@ export function GuestTerminal({
   vmid,
   running,
   serialPorts,
+  autoConnect = false,
 }: {
   node: string;
   type: 'qemu' | 'lxc';
   vmid: number;
   running: boolean;
   serialPorts: string[];
+  autoConnect?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
@@ -62,8 +65,16 @@ export function GuestTerminal({
 
   useEffect(() => {
     setMessage('');
+    if (autoConnect) connect();
     return () => disconnect();
   }, [node, type, vmid]);
+
+  function send(text: string) {
+    const ws = wsRef.current;
+    if (ws?.readyState !== WebSocket.OPEN) return;
+    const encoder = new TextEncoder();
+    ws.send(encoder.encode(`0:${encoder.encode(text).length}:${text}`));
+  }
 
   async function connect() {
     if (!running) return;
@@ -96,6 +107,7 @@ export function GuestTerminal({
       wsRef.current = ws;
 
       const decoder = new TextDecoder('utf-8');
+      let accepted = false;
       const term = new XTerm({
         cursorBlink: true,
         convertEol: false,
@@ -120,11 +132,7 @@ export function GuestTerminal({
         ws.send(new TextEncoder().encode(`1:${cols}:${rows}:`));
       };
 
-      term.onData((data) => {
-        if (ws.readyState !== WebSocket.OPEN) return;
-        const payload = new TextEncoder().encode(data);
-        ws.send(new TextEncoder().encode(`0:${payload.length}:${data}`));
-      });
+      term.onData(send);
       term.onResize(sendResize);
 
       const obs = new ResizeObserver(() => {
@@ -161,7 +169,10 @@ export function GuestTerminal({
             : typeof event.data === 'string'
             ? event.data
             : '';
-        if (output) term.write(output);
+        if (!output) return;
+        // Proxmox says OK once it has accepted the terminal; the shell's own output comes after that.
+        term.write(accepted ? output : output.replace(/^OK/, ''));
+        accepted = true;
       };
       ws.onerror = () => {
         if (token !== connectTokenRef.current || wsRef.current !== ws) return;
@@ -248,6 +259,13 @@ export function GuestTerminal({
           </div>
         )}
       </div>
+      {status === 'connected' && (
+        <TerminalInput
+          className="lg:hidden"
+          onSend={send}
+          arrow={(letter) => (termRef.current?.modes.applicationCursorKeysMode ? `\x1bO${letter}` : `\x1b[${letter}`)}
+        />
+      )}
     </div>
   );
 }

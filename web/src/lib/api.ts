@@ -17,6 +17,15 @@ export class NotNexusError extends Error {
   }
 }
 
+/** NEXUS said no. `data` is its whole answer. */
+export class ApiError extends Error {
+  readonly data: any;
+  constructor(data: any, status: number) {
+    super(data?.error || `Request failed (${status}).`);
+    this.data = data;
+  }
+}
+
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string> | undefined),
@@ -41,7 +50,7 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
     throw new Error('Please sign in to continue.');
   }
   if (!res.ok) {
-    throw new Error(data?.error || `Request failed (${res.status}).`);
+    throw new ApiError(data, res.status);
   }
   return data as T;
 }

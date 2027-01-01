@@ -17,6 +17,7 @@ import { LoginView } from './components/LoginView';
 import { ConfirmDialog, ToastStack } from './components/ui';
 import { OverviewView } from './views/OverviewView';
 import { ComputeView } from './views/ComputeView';
+import { TemplatesView } from './views/TemplatesView';
 import { DockerView } from './views/DockerView';
 import { StorageView } from './views/StorageView';
 import { PowerView } from './views/PowerView';
@@ -41,6 +42,7 @@ import type {
 const VALID_VIEWS: ViewId[] = [
   'overview',
   'compute',
+  'templates',
   'docker',
   'storage',
   'power',
@@ -307,6 +309,8 @@ export default function App() {
     }
   }, [toast, loadDockerSummary]);
 
+  const refreshQuietly = useCallback(() => void refreshData(true), [refreshData]);
+
   const boot = useCallback(async () => {
     if (bootingRef.current) return;
     bootingRef.current = true;
@@ -554,6 +558,9 @@ export default function App() {
             toast={toast}
             confirm={confirm}
           />
+        )}
+        {view === 'templates' && (
+          <TemplatesView overview={overview} onRefresh={refreshQuietly} onOpenGuest={openGuest} toast={toast} confirm={confirm} />
         )}
         {view === 'docker' && (
           <DockerView onContainersCount={setDockerCount} toast={toast} confirm={confirm} />

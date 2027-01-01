@@ -5,6 +5,7 @@ import {
   Camera,
   LayoutGrid,
   List,
+  PackagePlus,
   Play,
   Plus,
   Power,
@@ -167,9 +168,14 @@ export function ComputeView({
             Click any guest to inspect its configuration, charts, console and snapshots, or to clone it.
           </p>
         </div>
-        <Button variant="primary" onClick={() => { setCreateNode(onlineNode); setCreateOpen(true); }}>
-          <Plus className="w-4 h-4" /> Create guest
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => { window.location.hash = 'templates'; }}>
+            <PackagePlus className="w-4 h-4" /> From a template
+          </Button>
+          <Button variant="primary" onClick={() => { setCreateNode(onlineNode); setCreateOpen(true); }}>
+            <Plus className="w-4 h-4" /> Create guest
+          </Button>
+        </div>
       </div>
 
       {/* Filters & Search */}
@@ -1154,6 +1160,9 @@ function CreateGuestDrawer({
                 ))}
               </select>
             </Field>
+            <p className="text-xs text-[var(--text-muted)]">
+              Need another one? <a href="#templates" className="accent-text underline">Find or upload a template</a>
+            </p>
             <Field label="Initial root password (12+ chars)" hint="Provide a password or an SSH public key below.">
               <input className="nexus-input" type="password" value={rootPassword} onChange={(e) => setRootPassword(e.target.value)} />
             </Field>
