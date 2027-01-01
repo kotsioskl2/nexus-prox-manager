@@ -1,5 +1,45 @@
 # Changelog
 
+## 2.17.2 — Processor details and a sturdier scheduler — 2027-01-01
+
+### Processor
+- The Overview shows the processor's name, cores and threads, and every guest has a CPU bar next to its memory bar.
+- Low CPU use has one decimal, so a quiet server reads 0.3% instead of 0%.
+
+### Scheduled backups and alerts
+- **Fixed: they could stop without a word.** When a connection to Proxmox broke off halfway through an answer, NEXUS waited for the rest forever, and scheduled backups, their results, alerts and metrics stayed off until it was restarted. A broken answer is now reported at once, and a check that hangs holds up the next ones for ten minutes at most.
+- "Backup started" is only said when Proxmox really started one. For a guest that has moved to another node, Proxmox answers "OK" and backs up nothing.
+- An alert that is still going on stays in the list, however many newer ones there are. A failed backup is reported once, even when the data folder cannot be written.
+- The Schedules page shows the clock the server really runs on, also when TZ is misspelled.
+
+### Power & Cost
+- The monthly cost stays empty until the 30-day average is known. While that was loading, or could not be loaded, the cost came from the load of that second.
+- Each guest's cost uses its own 30-day average, and all rows add up to the monthly cost.
+- When Proxmox stops answering, the watts say when they are from instead of "right now".
+- Newer rates are never replaced by older ones when NEXUS is offline, and the Overview says when the rates are from an earlier month.
+- Averages count time instead of samples: after an upgrade to Proxmox 9, a few recent days outweighed the rest of the month. "24 hours" on Proxmox 8 was really 35.
+
+### Status
+- The bell says when alerts cannot be checked, instead of "All calm".
+- A stopped NEXUS, or a sign-in page in front of it, is no longer blamed on Proxmox, and an error from Proxmox is no longer called "Can't reach Proxmox".
+- A phone that wakes up refreshes at once, even if an old request never got its answer.
+- Nodes that are offline are named on the Overview.
+- Graphs use a true time scale, and never show the numbers of another period or node while loading.
+
+### Guests, storage and restore
+- An open guest panel follows the guest when it starts or stops, and Create guest starts on a node that is online.
+- Storage for which Proxmox gives no size, such as iSCSI, is no longer shown as offline, and the cards keep their order.
+- "Full in (estimate)" gives every day the same weight after an upgrade to Proxmox 9.
+- Backup, schedule and restore forms offer only storage of the node they work on, and a restore names that node.
+- The result of a space or compatibility check disappears once you change what was checked.
+- The archive list no longer says "Loading" forever when there is no storage to read.
+
+### Docker, Backup Server and settings
+- A container that takes long to stop is "still stopping" instead of failed, and one that had already stopped is no longer an error.
+- When Docker breaks off in the middle of an answer, the page says so instead of waiting forever. When NEXUS itself did not answer, the page no longer blames the Docker socket.
+- Exported settings can be imported again; an export with a long history was too large.
+- An unreachable Proxmox or Backup Server always gives a reason, and the log of every Backup Server task opens.
+
 ## 2.17.1 — Accurate numbers and honest status — 2026-12-31
 
 ### Power & Cost

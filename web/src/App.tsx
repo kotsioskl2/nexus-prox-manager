@@ -131,7 +131,7 @@ class ErrorBoundary extends React.Component<
 export default function App() {
   const [authNeeded, setAuthNeeded] = useState(false);
   const [booted, setBooted] = useState(false);
-  const [version, setVersion] = useState('2.17.1');
+  const [version, setVersion] = useState('2.17.2');
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [automation, setAutomation] = useState<AutomationResponse | null>(null);
