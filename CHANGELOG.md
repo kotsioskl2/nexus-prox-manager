@@ -1,5 +1,111 @@
 # Changelog
 
+## 2.18.1 — NEXUS is free software — 2027-01-01
+
+- NEXUS now has a license: the GNU Affero General Public License, version 3. Anyone may use, change and share it. Whoever shares a changed version, or lets other people use one over a network, has to offer its source code under the same license.
+- The Settings page links to the source code, the license, and the licenses of the libraries and fonts that NEXUS is built with.
+
+## 2.18.0 — Templates: containers without opening Proxmox — 2027-01-01
+
+### New page: Templates
+- **Systems** and **Apps** list everything Proxmox offers under plain names such as "Debian 13" and "WordPress". **On your server** lists the files that are already there. The search looks through all three.
+- Upload a template from your phone or computer, or paste a link and let Proxmox download it. An upload goes straight on to Proxmox, so NEXUS needs no space for it. It survives slow Wi-Fi and a look at other pages, shows how long it still takes, and asks before it replaces a file.
+- A new container needs only a name and a size. NEXUS downloads the template if it has to, creates and starts the container, finds its address and runs your commands or a whole script in it. The server does the work, so your phone may go to sleep.
+- The output appears live. You can answer questions, move through menus with the arrow keys, stop, or correct the commands and run them again. Lines that failed and programs that are not installed are pointed out.
+- TurnKey apps get a button for the questions they ask before they work.
+- When Proxmox does not allow something yet, the page says what, and gives one line to paste into the Proxmox shell.
+- Proxmox before 9.1 does not let NEXUS type into containers. There, the page gives one line that runs your commands from the Proxmox shell.
+
+### Terminals and copying
+- **Fixed: the Copy buttons did nothing** when NEXUS was opened on plain http, which is how most home servers are opened.
+- Terminals on a phone have a row to type in and keys for Ctrl+C, Esc, Tab and the arrows. They no longer begin with a stray "OK".
+
+### Create guest
+- New containers allow nesting, which is Proxmox's own default and which current systems need to start properly.
+- The suggested ID also skips guests that NEXUS is not allowed to see.
+
+## 2.17.2 — Processor details and a sturdier scheduler — 2027-01-01
+
+### Processor
+- The Overview shows the processor's name, cores and threads, and every guest has a CPU bar next to its memory bar.
+- Low CPU use has one decimal, so a quiet server reads 0.3% instead of 0%.
+
+### Scheduled backups and alerts
+- **Fixed: they could stop without a word.** When a connection to Proxmox broke off halfway through an answer, NEXUS waited for the rest forever, and scheduled backups, their results, alerts and metrics stayed off until it was restarted. A broken answer is now reported at once, and a check that hangs holds up the next ones for ten minutes at most.
+- "Backup started" is only said when Proxmox really started one. For a guest that has moved to another node, Proxmox answers "OK" and backs up nothing.
+- An alert that is still going on stays in the list, however many newer ones there are. A failed backup is reported once, even when the data folder cannot be written.
+- The Schedules page shows the clock the server really runs on, also when TZ is misspelled.
+
+### Power & Cost
+- The monthly cost stays empty until the 30-day average is known. While that was loading, or could not be loaded, the cost came from the load of that second.
+- Each guest's cost uses its own 30-day average, and all rows add up to the monthly cost.
+- When Proxmox stops answering, the watts say when they are from instead of "right now".
+- Newer rates are never replaced by older ones when NEXUS is offline, and the Overview says when the rates are from an earlier month.
+- Averages count time instead of samples: after an upgrade to Proxmox 9, a few recent days outweighed the rest of the month. "24 hours" on Proxmox 8 was really 35.
+
+### Status
+- The bell says when alerts cannot be checked, instead of "All calm".
+- A stopped NEXUS, or a sign-in page in front of it, is no longer blamed on Proxmox, and an error from Proxmox is no longer called "Can't reach Proxmox".
+- A phone that wakes up refreshes at once, even if an old request never got its answer.
+- Nodes that are offline are named on the Overview.
+- Graphs use a true time scale, and never show the numbers of another period or node while loading.
+
+### Guests, storage and restore
+- An open guest panel follows the guest when it starts or stops, and Create guest starts on a node that is online.
+- Storage for which Proxmox gives no size, such as iSCSI, is no longer shown as offline, and the cards keep their order.
+- "Full in (estimate)" gives every day the same weight after an upgrade to Proxmox 9.
+- Backup, schedule and restore forms offer only storage of the node they work on, and a restore names that node.
+- The result of a space or compatibility check disappears once you change what was checked.
+- The archive list no longer says "Loading" forever when there is no storage to read.
+
+### Docker, Backup Server and settings
+- A container that takes long to stop is "still stopping" instead of failed, and one that had already stopped is no longer an error.
+- When Docker breaks off in the middle of an answer, the page says so instead of waiting forever. When NEXUS itself did not answer, the page no longer blames the Docker socket.
+- Exported settings can be imported again; an export with a long history was too large.
+- An unreachable Proxmox or Backup Server always gives a reason, and the log of every Backup Server task opens.
+
+## 2.17.1 — Accurate numbers and honest status — 2026-12-31
+
+### Power & Cost
+- Monthly cost, the 2-month bill and CO₂ now use Proxmox's own **30-day CPU average**. Before, the load of that very second was multiplied into a monthly bill. Overview and Power & Cost share the same maths and always agree.
+- The 24-hour graph and its min/avg/max cover the full 24 hours; before, they covered only the last 2.
+- UPS runtime uses real battery energy (V × Ah) instead of the UPS watt rating, which overstated it about 8 times. Saved settings are converted.
+- Guest power is split by CPU cores really used, and the idle server has its own row.
+- EAC rates show their month and warn once they are from an earlier one. "Check now" says so when it could not go online, and typed rates are no longer overwritten by a slow check.
+
+### Connection and alerts
+- When Proxmox or NEXUS stops answering, the top bar, sidebar and Overview say **Not responding**, and every page shows a banner with the age of the numbers, the reason and a Retry button. Before, everything kept saying "Live & online".
+- Alerts reload about once a minute, and a tab you come back to refreshes at once. "Live" is no longer shown while auto-refresh is paused.
+- A missing reading is no longer stored as 0%, and can neither raise nor resolve an alert.
+
+### Charts and history
+- The 24h, 30d and 1y charts cover their whole period on Proxmox 9, which sends more points than the dashboard kept. Averages and peaks use every point.
+- Memory history now works for the Proxmox host; it was always empty. Charts leave a gap where the server was off.
+
+### Overview, guests, storage and health
+- Host updates say **Can't check** when Proxmox refuses the list, instead of "Up to date". Package names, versions and enabled repositories are read correctly.
+- Disk temperature is shown, and a failing disk is red.
+- VM disks show their size instead of "0%", because Proxmox does not report how full they are. Unreachable storage reads **Offline**, and another pool that is nearly full is named on the Overview.
+- Templates are marked, can be cloned but not started, and no longer count as guests.
+- Failed tasks are red, and long task logs keep their end. "Runway" is now "Full in (estimate)" and says what it is based on.
+- Server Health gives the reason when a list could not be read instead of "(0)" or "Disabled", and shows the real state of HA guests, SDN zones and the node firewall.
+- **Fixed possible data loss:** saving the settings of a guest whose details had failed to load would have wiped its notes and tags.
+
+### Backups, schedules and Backup Server
+- A scheduled backup shows how it really ended. A failed one used to keep a green "accepted"; now it is red, and a backup that fails after it started is also reported to the webhook and in History.
+- A schedule in the hour the clocks skip in spring (such as the "Weekly Sun 03:00" preset) is no longer lost, and the page names the timezone and clock the schedules use.
+- Backups are read from a node that is online. With the first node switched off, the page claimed "No backup archives found".
+- **Fixed a wrong-guest mix-up:** when the selected guest disappeared, the form showed another one but still sent the old one.
+- A backup or restore check that could not run is red instead of looking passed, and only names what it really checked.
+- Backup Server lists scheduled verification and clean-up tasks, shows failures in red, and says when a datastore cannot be read instead of "0%".
+
+### Docker, apps and settings
+- Containers that are unhealthy, crash-looping, paused or have crashed are shown as such, and a list that could not be loaded no longer reads as 0 or "none".
+- "Update available" appears only when no recorded digest matches the registry.
+- The limits form shows the container's real limits or nothing, and says when Docker kept the old ones. (Docker can change a limit, but not remove it.)
+- Settings shows no default values while the status is unknown. "Refresh" on Operations reloads the open tab, and the Command Palette finds every container.
+- Proxmox errors include the reason it gave, such as the missing permission. Dates from another year show the year.
+
 ## 2.17.0 — Calm UX Polish, Alert Bell, Health Strip & Smart App Launcher — 2026-12-31
 - Added a **top-bar Alert Bell** (`AppShell.tsx`) showing unacknowledged alerts (with 1-click acknowledge) and new NEXUS version notifications.
 - Updated **Overview** (`OverviewView.tsx`) with a compact **Power & Health strip** (estimated `W` + `€/mo`, real Proxmox load average, SMART disk health/temp, and pending APT updates), collapsed the setup checklist by default once Proxmox and guests are connected, and removed leftover blue/cyan hover accents so everything matches the active theme palette.

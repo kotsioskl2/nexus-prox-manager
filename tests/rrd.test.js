@@ -2,17 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeNodeRrd, normalizeStorageRrd } from '../src/proxmox.js';
 
-test('RRD normalization converts CPU fractions and memory bytes to percentages', () => {
+const GIB = 1024 ** 3;
+
+test('RRD normalization converts node CPU fractions and memused/memtotal to percentages', () => {
+  const nodeRow = { maxcpu: 8, iowait: 0.002, loadavg: 0.41, memtotal: 16 * GIB, swaptotal: 8 * GIB, swapused: 0, roottotal: 94 * GIB, rootused: 9 * GIB, netin: 100, netout: 50 };
   const result = normalizeNodeRrd([
-    { time: 1798631000, cpu: 0.25, mem: 4, maxmem: 8, netin: 100, netout: 50 },
-    { time: 1798631060, cpu: 75, mem: 6, maxmem: 8 },
+    { ...nodeRow, time: 1798631000, cpu: 0.25, memused: 8 * GIB },
+    { ...nodeRow, time: 1798631060, cpu: 0.0075, memused: 12 * GIB },
   ]);
   assert.equal(result.length, 2);
   assert.equal(result[0].cpuPercent, 25);
   assert.equal(result[0].memoryPercent, 50);
-  assert.equal(result[1].cpuPercent, 75);
+  assert.equal(result[1].cpuPercent, 0.75);
   assert.equal(result[1].memoryPercent, 75);
   assert.equal(result[0].networkIn, 100);
+});
+
+test('RRD normalization reads the mem/maxmem fields of guests', () => {
+  const [sample] = normalizeNodeRrd([{ time: 1798631000, cpu: 0.5, maxcpu: 2, mem: 1 * GIB, maxmem: 4 * GIB, disk: 0, maxdisk: 32 * GIB, netin: 10, netout: 5, diskread: 0, diskwrite: 0 }]);
+  assert.equal(sample.cpuPercent, 50);
+  assert.equal(sample.memoryPercent, 25);
 });
 
 test('RRD normalization drops invalid timestamps and unusable rows', () => {
@@ -25,9 +34,9 @@ test('RRD normalization drops invalid timestamps and unusable rows', () => {
   assert.equal(result[0].memoryPercent, 25);
 });
 
-test('RRD normalization clamps out-of-range values', () => {
-  const [sample] = normalizeNodeRrd([{ time: 1798631000, cpu: 2.5, mem: 12, maxmem: 8 }]);
-  assert.equal(sample.cpuPercent, 2.5);
+test('RRD normalization clamps a busy guest just above one full CPU to 100 %', () => {
+  const [sample] = normalizeNodeRrd([{ time: 1798631000, cpu: 1.04, mem: 12, maxmem: 8 }]);
+  assert.equal(sample.cpuPercent, 100);
   assert.equal(sample.memoryPercent, 100);
 });
 

@@ -5,6 +5,7 @@ import {
   Camera,
   LayoutGrid,
   List,
+  PackagePlus,
   Play,
   Plus,
   Power,
@@ -14,12 +15,57 @@ import {
   Terminal,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { cn, formatBytes, formatDuration, isRunning, pct } from '../lib/format';
+import { clampPercent, cn, formatBytes, formatDuration, formatPercent, isRunning, isTemplate, pct, pickPrimaryNode } from '../lib/format';
 import { CpuMemoryChart } from '../components/Charts';
 import { GuestTerminal, QemuVncConsole } from '../components/GuestConsole';
 import { TaskMonitor } from '../components/TaskMonitor';
 import { Badge, Button, Card, Drawer, EmptyState, Field, Meter, SubTabs } from '../components/ui';
 import type { ConfirmOptions, OverviewResponse, ProxmoxResource, RrdSample, StatusResponse } from '../types';
+
+type GuestFilter = 'all' | 'qemu' | 'lxc' | 'running' | 'stopped' | 'template';
+
+/** Templates only match "all" and their own filter: they are blueprints, not guests that can run. */
+function matchesFilter(g: ProxmoxResource, filter: GuestFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'template' || isTemplate(g)) return filter === 'template' && isTemplate(g);
+  if (filter === 'running') return isRunning(g.status);
+  if (filter === 'stopped') return g.status === 'stopped';
+  return g.type === filter;
+}
+
+// Readings in percent, or null when there is nothing to measure.
+const cpuPercent = (g: ProxmoxResource) =>
+  isRunning(g.status) && g.cpu != null ? clampPercent(g.cpu * 100) : null;
+const ramPercent = (g: ProxmoxResource) => (isRunning(g.status) && g.maxmem ? pct(g.mem, g.maxmem) : null);
+/** Proxmox cannot see inside a VM's disk and always sends 0, so only a container has a real figure. */
+const diskPercent = (g: ProxmoxResource) =>
+  g.type === 'lxc' && Number(g.disk) > 0 ? pct(g.disk, g.maxdisk) : null;
+const percentText = (value: number | null) => (value === null ? '—' : formatPercent(value));
+
+function Reading({
+  label,
+  percent,
+  text = percentText(percent),
+  tone,
+}: {
+  label: string;
+  percent: number | null;
+  text?: string;
+  tone: 'cyan' | 'green' | 'amber';
+}) {
+  return (
+    <div>
+      <div className="text-[var(--text-soft)] mb-1">{label} {text}</div>
+      {percent !== null && <Meter value={percent} tone={tone} />}
+    </div>
+  );
+}
+
+function GuestBadge({ guest }: { guest: ProxmoxResource }) {
+  if (isTemplate(guest)) return <Badge tone="cyan">Template</Badge>;
+  const running = isRunning(guest.status);
+  return <Badge tone={running ? 'green' : 'slate'}>{running ? 'Running' : guest.status || 'Unknown'}</Badge>;
+}
 
 export function ComputeView({
   status,
@@ -40,7 +86,7 @@ export function ComputeView({
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
 }) {
-  const [filter, setFilter] = useState<'all' | 'qemu' | 'lxc' | 'running' | 'stopped'>('all');
+  const [filter, setFilter] = useState<GuestFilter>('all');
   const [sortBy, setSortBy] = useState<'vmid' | 'name' | 'cpu' | 'ram' | 'status'>('vmid');
   const [layout, setLayout] = useState<'cards' | 'table'>(() => {
     try {
@@ -55,16 +101,16 @@ export function ComputeView({
     try { localStorage.setItem('nexus_compute_layout', next); } catch { /* ignore */ }
   };
   const [createOpen, setCreateOpen] = useState(false);
+  const [createNode, setCreateNode] = useState('');
+  const onlineNode = pickPrimaryNode(overview?.nodes)?.node || '';
   const [activeTask, setActiveTask] = useState<{ node: string; upid: string; title: string } | null>(null);
   const [busyGuestKey, setBusyGuestKey] = useState<string | null>(null);
 
   const allGuests = (overview?.resources || []).filter((r) => r.type === 'qemu' || r.type === 'lxc');
+  const countOf = (f: GuestFilter) => allGuests.filter((g) => matchesFilter(g, f)).length;
   const filtered = allGuests
     .filter((g) => {
-      if (filter === 'qemu' && g.type !== 'qemu') return false;
-      if (filter === 'lxc' && g.type !== 'lxc') return false;
-      if (filter === 'running' && !isRunning(g.status)) return false;
-      if (filter === 'stopped' && isRunning(g.status)) return false;
+      if (!matchesFilter(g, filter)) return false;
       const q = query.trim().toLowerCase();
       if (!q) return true;
       return (
@@ -76,8 +122,8 @@ export function ComputeView({
     })
     .sort((a, b) => {
       if (sortBy === 'name') return String(a.name || '').localeCompare(String(b.name || ''));
-      if (sortBy === 'cpu') return Number(b.cpu || 0) - Number(a.cpu || 0);
-      if (sortBy === 'ram') return pct(b.mem, b.maxmem) - pct(a.mem, a.maxmem);
+      if (sortBy === 'cpu') return (cpuPercent(b) ?? -1) - (cpuPercent(a) ?? -1);
+      if (sortBy === 'ram') return (ramPercent(b) ?? -1) - (ramPercent(a) ?? -1);
       if (sortBy === 'status') return Number(isRunning(b.status)) - Number(isRunning(a.status));
       return Number(a.vmid || 0) - Number(b.vmid || 0);
     });
@@ -119,12 +165,17 @@ export function ComputeView({
             VMs &amp; Containers
           </h1>
           <p className="text-sm text-[var(--text-muted)] mt-1">
-            Click any guest to inspect configuration, live charts, console, snapshots, or clone it.
+            Click any guest to inspect its configuration, charts, console and snapshots, or to clone it.
           </p>
         </div>
-        <Button variant="primary" onClick={() => setCreateOpen(true)}>
-          <Plus className="w-4 h-4" /> Create guest
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => { window.location.hash = 'templates'; }}>
+            <PackagePlus className="w-4 h-4" /> From a template
+          </Button>
+          <Button variant="primary" onClick={() => { setCreateNode(onlineNode); setCreateOpen(true); }}>
+            <Plus className="w-4 h-4" /> Create guest
+          </Button>
+        </div>
       </div>
 
       {/* Filters & Search */}
@@ -140,13 +191,14 @@ export function ComputeView({
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
           {(
             [
-              ['all', `All (${allGuests.length})`],
-              ['qemu', `VMs (${allGuests.filter((g) => g.type === 'qemu').length})`],
-              ['lxc', `LXCs (${allGuests.filter((g) => g.type === 'lxc').length})`],
+              ['all', 'All'],
+              ['qemu', 'VMs'],
+              ['lxc', 'LXCs'],
               ['running', 'Running'],
               ['stopped', 'Stopped'],
+              ['template', 'Templates'],
             ] as const
-          ).map(([id, label]) => (
+          ).filter(([id]) => id !== 'template' || filter === id || countOf(id) > 0).map(([id, label]) => (
             <button
               key={id}
               type="button"
@@ -158,7 +210,7 @@ export function ComputeView({
                   : 'bg-[var(--panel)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
               )}
             >
-              {label}
+              {overview ? `${label} (${countOf(id)})` : label}
             </button>
           ))}
         </div>
@@ -187,7 +239,7 @@ export function ComputeView({
             aria-label="Sort guests"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as any)}
-            className="nexus-input !min-h-[38px] !py-1 !text-xs w-auto"
+            className="nexus-input !min-h-[38px] !py-1 !text-xs !w-auto shrink-0"
           >
             <option value="vmid">Sort: ID</option>
             <option value="name">Sort: Name</option>
@@ -225,8 +277,6 @@ export function ComputeView({
                 <tbody className="divide-y divide-[var(--border)]">
                   {filtered.map((g) => {
                     const running = isRunning(g.status);
-                    const cpu = Math.min(100, Math.round(Number(g.cpu || 0) * 100));
-                    const ram = Math.round(pct(g.mem, g.maxmem));
                     const gKey = g.id || `${g.type}:${g.node}:${g.vmid}`;
                     const isBusy = busyGuestKey === gKey;
                     return (
@@ -241,32 +291,40 @@ export function ComputeView({
                           </button>
                         </td>
                         <td className="px-3 py-3">
-                          <Badge tone={running ? 'green' : 'slate'}>{running ? 'Running' : g.status || 'Stopped'}</Badge>
+                          <GuestBadge guest={g} />
                         </td>
-                        <td className="px-3 py-3 font-mono tabular-nums text-[var(--text-muted)]">{cpu}%</td>
-                        <td className="px-3 py-3 font-mono tabular-nums text-[var(--text-muted)]">{ram}%</td>
+                        <td className="px-3 py-3 font-mono tabular-nums text-[var(--text-muted)]">{percentText(cpuPercent(g))}</td>
+                        <td className="px-3 py-3 font-mono tabular-nums text-[var(--text-muted)]">{percentText(ramPercent(g))}</td>
                         <td className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1.5">
-                            {running ? (
+                            {isTemplate(g) ? (
+                              <Button size="sm" variant="secondary" onClick={() => onSelectGuest(g, 'snapshots')}>
+                                <Copy className="w-3.5 h-3.5" /> Clone
+                              </Button>
+                            ) : (
                               <>
-                                <Button size="sm" variant="secondary" disabled={isBusy} onClick={() => powerAction(g, 'reboot')} title="Reboot">
-                                  <RotateCcw className="w-3.5 h-3.5" />
+                                {running ? (
+                                  <>
+                                    <Button size="sm" variant="secondary" disabled={isBusy} onClick={() => powerAction(g, 'reboot')} title="Reboot">
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                    </Button>
+                                    <Button size="sm" variant="secondary" disabled={isBusy} onClick={() => powerAction(g, 'shutdown')} title="Stop">
+                                      <Power className="w-3.5 h-3.5" />
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <Button size="sm" variant="primary" disabled={isBusy} onClick={() => powerAction(g, 'start')}>
+                                    <Play className="w-3.5 h-3.5" /> Start
+                                  </Button>
+                                )}
+                                <Button size="sm" variant="secondary" onClick={() => onSelectGuest(g, 'snapshots')} title="Snapshots">
+                                  <Camera className="w-3.5 h-3.5" />
                                 </Button>
-                                <Button size="sm" variant="secondary" disabled={isBusy} onClick={() => powerAction(g, 'shutdown')} title="Stop">
-                                  <Power className="w-3.5 h-3.5" />
+                                <Button size="sm" variant="secondary" onClick={() => onSelectGuest(g, 'console')} title={g.type === 'lxc' ? 'Open shell' : 'Open console'}>
+                                  <Terminal className="w-3.5 h-3.5 accent-text" />
                                 </Button>
                               </>
-                            ) : (
-                              <Button size="sm" variant="primary" disabled={isBusy} onClick={() => powerAction(g, 'start')}>
-                                <Play className="w-3.5 h-3.5" /> Start
-                              </Button>
                             )}
-                            <Button size="sm" variant="secondary" onClick={() => onSelectGuest(g, 'snapshots')} title="Snapshots">
-                              <Camera className="w-3.5 h-3.5" />
-                            </Button>
-                            <Button size="sm" variant="secondary" onClick={() => onSelectGuest(g, 'console')} title={g.type === 'lxc' ? 'Open shell' : 'Open console'}>
-                              <Terminal className="w-3.5 h-3.5 accent-text" />
-                            </Button>
                           </div>
                         </td>
                       </tr>
@@ -280,9 +338,7 @@ export function ComputeView({
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filtered.map((g) => {
             const running = isRunning(g.status);
-            const cpu = Math.min(100, Math.round(Number(g.cpu || 0) * 100));
-            const ram = pct(g.mem, g.maxmem);
-            const disk = pct(g.disk, g.maxdisk);
+            const disk = diskPercent(g);
             const gKey = g.id || `${g.type}:${g.node}:${g.vmid}`;
             const isBusy = busyGuestKey === gKey;
             return (
@@ -313,7 +369,7 @@ export function ComputeView({
                       </div>
                     </div>
                   </div>
-                  <Badge tone={running ? 'green' : 'slate'}>{running ? 'Running' : g.status || 'Stopped'}</Badge>
+                  <GuestBadge guest={g} />
                 </button>
 
                 {String((g as any).tags || '').trim() && (
@@ -334,52 +390,56 @@ export function ComputeView({
                 )}
 
                 <div className="grid grid-cols-3 gap-3 text-xs tabular-nums">
-                  <div>
-                    <div className="text-[var(--text-soft)] mb-1">CPU {cpu}%</div>
-                    <Meter value={cpu} tone="cyan" />
-                  </div>
-                  <div>
-                    <div className="text-[var(--text-soft)] mb-1">RAM {Math.round(ram)}%</div>
-                    <Meter value={ram} tone="green" />
-                  </div>
-                  <div>
-                    <div className="text-[var(--text-soft)] mb-1">Disk {Math.round(disk)}%</div>
-                    <Meter value={disk} tone="amber" />
-                  </div>
+                  <Reading label="CPU" percent={cpuPercent(g)} tone="cyan" />
+                  <Reading label="RAM" percent={ramPercent(g)} tone="green" />
+                  <Reading
+                    label="Disk"
+                    percent={disk}
+                    text={disk === null && g.maxdisk ? formatBytes(g.maxdisk) : percentText(disk)}
+                    tone="amber"
+                  />
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[var(--border)]">
-                  {running ? (
+                  {isTemplate(g) ? (
+                    <Button size="sm" variant="secondary" className="flex-1" onClick={() => onSelectGuest(g, 'snapshots')}>
+                      <Copy className="w-3.5 h-3.5" /> Clone
+                    </Button>
+                  ) : (
                     <>
-                      <Button size="sm" variant="secondary" className="flex-1" disabled={isBusy} onClick={() => powerAction(g, 'reboot')}>
-                        <RotateCcw className="w-3.5 h-3.5" /> Reboot
+                      {running ? (
+                        <>
+                          <Button size="sm" variant="secondary" className="flex-1" disabled={isBusy} onClick={() => powerAction(g, 'reboot')}>
+                            <RotateCcw className="w-3.5 h-3.5" /> Reboot
+                          </Button>
+                          <Button size="sm" variant="secondary" className="flex-1" disabled={isBusy} onClick={() => powerAction(g, 'shutdown')}>
+                            <Power className="w-3.5 h-3.5" /> Stop
+                          </Button>
+                        </>
+                      ) : (
+                        <Button size="sm" variant="primary" className="flex-1" disabled={isBusy} onClick={() => powerAction(g, 'start')}>
+                          <Play className="w-3.5 h-3.5" /> Start
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => onSelectGuest(g, 'snapshots')}
+                        title="View or create snapshots"
+                        aria-label={`Snapshots for ${g.name || g.vmid}`}
+                      >
+                        <Camera className="w-3.5 h-3.5" />
                       </Button>
-                      <Button size="sm" variant="secondary" className="flex-1" disabled={isBusy} onClick={() => powerAction(g, 'shutdown')}>
-                        <Power className="w-3.5 h-3.5" /> Stop
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => onSelectGuest(g, 'console')}
+                        title={g.type === 'lxc' ? 'Open interactive LXC shell' : 'Open VM console'}
+                      >
+                        <Terminal className="w-4 h-4 accent-text" /> {g.type === 'lxc' ? 'Shell' : 'Console'}
                       </Button>
                     </>
-                  ) : (
-                    <Button size="sm" variant="primary" className="flex-1" disabled={isBusy} onClick={() => powerAction(g, 'start')}>
-                      <Play className="w-3.5 h-3.5" /> Start
-                    </Button>
                   )}
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => onSelectGuest(g, 'snapshots')}
-                    title="View or create snapshots"
-                    aria-label={`Snapshots for ${g.name || g.vmid}`}
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => onSelectGuest(g, 'console')}
-                    title={g.type === 'lxc' ? 'Open interactive LXC shell' : 'Open VM console'}
-                  >
-                    <Terminal className="w-4 h-4 accent-text" /> {g.type === 'lxc' ? 'Shell' : 'Console'}
-                  </Button>
                 </div>
               </Card>
             );
@@ -389,14 +449,20 @@ export function ComputeView({
       ) : (
         <EmptyState
           icon={<Server className="w-7 h-7" />}
-          title="No matching guests"
-          description="Try clearing the search or filter, or create a new VM or LXC container."
+          title={overview ? 'No matching guests' : 'No data from Proxmox yet'}
+          description={
+            overview
+              ? 'Try clearing the search or filter, or create a new VM or LXC container.'
+              : 'Your guests appear here as soon as Proxmox answers.'
+          }
         />
       )}
 
       {/* Guest Detail Drawer */}
       <GuestDetailDrawer
+        key={selectedGuest?.id} // a late answer for one guest must never fill in another's drawer
         guest={selectedGuest}
+        live={allGuests.find((g) => g.type === selectedGuest?.type && g.vmid === selectedGuest?.vmid)}
         initialTab={selectedGuestTab}
         snapshotRollbackEnabled={Boolean(status?.snapshotRollbackEnabled)}
         onClose={() => onSelectGuest(null)}
@@ -409,6 +475,7 @@ export function ComputeView({
       <CreateGuestDrawer
         open={createOpen}
         nodes={(overview?.nodes || []).map((n) => n.node)}
+        defaultNode={createNode || onlineNode} // settled on opening: it must not move while the form is being filled in
         onClose={() => setCreateOpen(false)}
         onCreated={(taskInfo) => {
           if (taskInfo) setActiveTask(taskInfo);
@@ -422,8 +489,24 @@ export function ComputeView({
   );
 }
 
+/** A VM's "cores" setting is per socket, so the guest gets cores × sockets. */
+function coresText(cfg: any, guest: ProxmoxResource): string {
+  const cores = Number(cfg.cores) || 0;
+  const sockets = guest.type === 'qemu' ? Number(cfg.sockets) || 1 : 1;
+  if (!cores) return String(guest.maxcpu ?? '—');
+  return sockets > 1 ? `${cores * sockets} (${sockets} sockets × ${cores})` : String(cores);
+}
+
+/** The setting is in MB, written as "8192" or "current=8192". */
+function memoryText(cfg: any, guest: ProxmoxResource): string {
+  const mb = Number(/\d+/.exec(String(cfg.memory ?? ''))?.[0] ?? 0);
+  const bytes = mb ? mb * 1024 ** 2 : guest.maxmem;
+  return bytes ? formatBytes(bytes) : '—';
+}
+
 function GuestDetailDrawer({
   guest,
+  live,
   initialTab = 'summary',
   snapshotRollbackEnabled,
   onClose,
@@ -432,6 +515,8 @@ function GuestDetailDrawer({
   confirm,
 }: {
   guest: ProxmoxResource | null;
+  /** The same guest in the list behind the drawer, which keeps refreshing. */
+  live?: ProxmoxResource;
   initialTab?: 'summary' | 'perf' | 'console' | 'snapshots';
   snapshotRollbackEnabled: boolean;
   onClose: () => void;
@@ -443,7 +528,7 @@ function GuestDetailDrawer({
   const [detail, setDetail] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [rrdTf, setRrdTf] = useState('hour');
-  const [samples, setSamples] = useState<RrdSample[]>([]);
+  const [history, setHistory] = useState<{ samples: RrdSample[]; error?: string } | null>(null);
   const [snapName, setSnapName] = useState('');
   const [snapDesc, setSnapDesc] = useState('');
   const [cloneId, setCloneId] = useState('');
@@ -462,7 +547,6 @@ function GuestDetailDrawer({
     let cancelled = false;
     setTab(initialTab);
     setDrawerTask(null);
-    setSamples([]);
     setLoading(true);
     setDetail(null);
     api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/details`)
@@ -486,14 +570,20 @@ function GuestDetailDrawer({
   }, [guest, initialTab, toast]);
 
   useEffect(() => {
+    // The details are read once, so a change the list reports later is newer than their status.
+    setDetail((d: any) => d && { ...d, status: null });
+  }, [live?.status]);
+
+  useEffect(() => {
     if (!guest || tab !== 'perf') return;
     let cancelled = false;
+    setHistory(null);
     api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/rrd?timeframe=${rrdTf}`)
       .then((res) => {
-        if (!cancelled) setSamples(Array.isArray(res.samples) ? res.samples : []);
+        if (!cancelled) setHistory({ samples: Array.isArray(res.samples) ? res.samples : [] });
       })
-      .catch(() => {
-        if (!cancelled) setSamples([]);
+      .catch((err) => {
+        if (!cancelled) setHistory({ samples: [], error: err.message });
       });
     return () => {
       cancelled = true;
@@ -501,13 +591,19 @@ function GuestDetailDrawer({
   }, [guest, tab, rrdTf]);
 
   if (!guest) return null;
-  const running = isRunning(detail?.status?.status || guest.status);
+  const guestStatus = detail?.status?.status || live?.status || 'Unknown';
+  const running = isRunning(guestStatus);
+  // A VM's process can be running while the VM itself is paused or halted by a disk error.
+  const runState = detail?.status?.qmpstatus || guestStatus;
+  const statusText = isTemplate(guest) ? 'Template' : isRunning(runState) ? 'Running' : runState;
+  const uptime = live?.uptime || detail?.status?.uptime;
   const cfg = detail?.config || {};
   const serialPorts = Object.keys(cfg).filter((k) => /^serial[0-3]$/.test(k));
   const netKeys = Object.keys(cfg).filter((k) => /^net\d+$/.test(k));
   const snapshots: any[] = Array.isArray(detail?.snapshots)
     ? detail.snapshots.filter((s: any) => s.name && s.name !== 'current')
     : [];
+  const snapshotsError = detail ? detail.errors?.snapshots : 'Guest details could not be loaded.';
 
   async function saveGuestSettings(e: React.FormEvent) {
     e.preventDefault();
@@ -536,6 +632,15 @@ function GuestDetailDrawer({
     }
   }
 
+  async function reloadDetail() {
+    if (!guest) return;
+    try {
+      setDetail(await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/details`));
+    } catch (err: any) {
+      toast(err.message, 'error');
+    }
+  }
+
   async function createSnap(e: React.FormEvent) {
     e.preventDefault();
     if (!guest || snapBusy) return;
@@ -549,8 +654,7 @@ function GuestDetailDrawer({
       toast('Snapshot task accepted.');
       setSnapName('');
       setSnapDesc('');
-      const refreshed = await api(`/api/resources/${encodeURIComponent(guest.node)}/${guest.type}/${guest.vmid}/details`);
-      setDetail(refreshed);
+      if (!res?.task) await reloadDetail();
     } catch (err: any) {
       toast(err.message, 'error');
     } finally {
@@ -622,7 +726,7 @@ function GuestDetailDrawer({
       onClose={onClose}
       eyebrow={`${guest.type.toUpperCase()} ${guest.vmid} · ${guest.node}`}
       title={guest.name || `${guest.type.toUpperCase()} ${guest.vmid}`}
-      subtitle={running ? 'Running' : guest.status || 'Stopped'}
+      subtitle={statusText}
     >
       <div className="space-y-5">
         <SubTabs
@@ -632,7 +736,7 @@ function GuestDetailDrawer({
             { id: 'summary', label: 'Summary' },
             { id: 'perf', label: 'Charts' },
             { id: 'console', label: 'Console' },
-            { id: 'snapshots', label: 'Snapshots & Clone', badge: snapshots.length },
+            { id: 'snapshots', label: 'Snapshots & Clone', badge: snapshotsError ? undefined : snapshots.length },
           ]}
         />
 
@@ -642,12 +746,12 @@ function GuestDetailDrawer({
           <div className="space-y-5">
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               {[
-                ['Status', detail?.status?.status || guest.status || '—'],
-                ['Cores', cfg.cores ?? guest.maxcpu ?? '—'],
-                ['Memory', cfg.memory ? `${cfg.memory} MB` : formatBytes(guest.maxmem)],
+                ['Status', statusText],
+                ['Cores', coresText(cfg, guest)],
+                ['Memory', memoryText(cfg, guest)],
                 ['OS Type', cfg.ostype || '—'],
                 ['Node', guest.node],
-                ['Uptime', formatDuration(detail?.status?.uptime ?? guest.uptime)],
+                ['Uptime', running && uptime ? formatDuration(uptime) : '—'],
               ].map(([k, v]) => (
                 <div key={String(k)} className="p-3.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]">
                   <div className="text-[11px] font-mono uppercase text-[var(--text-soft)]">{k}</div>
@@ -672,42 +776,49 @@ function GuestDetailDrawer({
               </div>
             )}
 
-            <form onSubmit={saveGuestSettings} className="space-y-3 p-4 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]">
-              <div className="flex items-center justify-between gap-2">
-                <h4 className="font-mono text-[11px] uppercase tracking-[0.12em] accent-text">
-                  Guest settings
-                </h4>
-                <label className="inline-flex items-center gap-2 text-xs text-[var(--text)] cursor-pointer select-none">
+            {detail?.config ? (
+              <form onSubmit={saveGuestSettings} className="space-y-3 p-4 rounded-xl bg-[var(--panel-2)] border border-[var(--border)]">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-mono text-[11px] uppercase tracking-[0.12em] accent-text">
+                    Guest settings
+                  </h4>
+                  <label className="inline-flex items-center gap-2 text-xs text-[var(--text)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={editOnboot}
+                      onChange={(e) => setEditOnboot(e.target.checked)}
+                      className="rounded accent-[var(--accent)]"
+                    />
+                    Start at boot
+                  </label>
+                </div>
+                <Field label="Tags" hint="Separate with semicolons, commas, or spaces (letters, numbers, ., _, -).">
                   <input
-                    type="checkbox"
-                    checked={editOnboot}
-                    onChange={(e) => setEditOnboot(e.target.checked)}
-                    className="rounded accent-[var(--accent)]"
+                    className="nexus-input !text-xs font-mono"
+                    placeholder="homelab;production;docker"
+                    value={editTags}
+                    onChange={(e) => setEditTags(e.target.value)}
                   />
-                  Start at boot
-                </label>
-              </div>
-              <Field label="Tags" hint="Separate with semicolons, commas, or spaces (letters, numbers, ., _, -).">
-                <input
-                  className="nexus-input !text-xs font-mono"
-                  placeholder="homelab;production;docker"
-                  value={editTags}
-                  onChange={(e) => setEditTags(e.target.value)}
-                />
-              </Field>
-              <Field label="Notes / description">
-                <textarea
-                  className="nexus-input min-h-[76px] text-xs"
-                  placeholder="Add notes about what runs on this guest…"
-                  maxLength={1000}
-                  value={editDesc}
-                  onChange={(e) => setEditDesc(e.target.value)}
-                />
-              </Field>
-              <Button type="submit" size="sm" variant="primary" disabled={settingsBusy}>
-                {settingsBusy ? 'Saving…' : 'Save settings'}
-              </Button>
-            </form>
+                </Field>
+                <Field label="Notes / description">
+                  <textarea
+                    className="nexus-input min-h-[76px] text-xs"
+                    placeholder="Add notes about what runs on this guest…"
+                    maxLength={1000}
+                    value={editDesc}
+                    onChange={(e) => setEditDesc(e.target.value)}
+                  />
+                </Field>
+                <Button type="submit" size="sm" variant="primary" disabled={settingsBusy}>
+                  {settingsBusy ? 'Saving…' : 'Save settings'}
+                </Button>
+              </form>
+            ) : (
+              // An empty form here would wipe the real notes and tags when saved.
+              <p className="text-xs text-[var(--text-muted)]">
+                Settings can't be edited because they could not be loaded. {detail?.errors?.config}
+              </p>
+            )}
           </div>
         ) : tab === 'perf' ? (
           <div className="space-y-4">
@@ -728,7 +839,15 @@ function GuestDetailDrawer({
                 </button>
               ))}
             </div>
-            <CpuMemoryChart samples={samples} timeframe={rrdTf} height={280} />
+            {!history ? (
+              <div className="flex items-center justify-center text-sm text-[var(--text-muted)]" style={{ height: 280 }}>
+                Loading history…
+              </div>
+            ) : history.error ? (
+              <EmptyState title="Unable to load history" description={history.error} />
+            ) : (
+              <CpuMemoryChart samples={history.samples} timeframe={rrdTf} height={280} />
+            )}
           </div>
         ) : tab === 'console' ? (
           <div>
@@ -757,11 +876,12 @@ function GuestDetailDrawer({
                 upid={drawerTask.upid}
                 title={drawerTask.title}
                 onClose={() => setDrawerTask(null)}
+                onDone={reloadDetail}
               />
             )}
             <div>
               <h4 className="text-sm font-semibold text-[var(--text)] mb-3 flex items-center gap-2">
-                <Camera className="w-4 h-4 text-cyan-400" /> Snapshots ({snapshots.length})
+                <Camera className="w-4 h-4 text-cyan-400" /> Snapshots{snapshotsError ? '' : ` (${snapshots.length})`}
               </h4>
               {snapshots.length ? (
                 <div className="space-y-2 mb-4">
@@ -785,7 +905,7 @@ function GuestDetailDrawer({
                   ))}
                 </div>
               ) : (
-                <p className="text-xs text-[var(--text-muted)] mb-4">No snapshots yet.</p>
+                <p className="text-xs text-[var(--text-muted)] mb-4">{snapshotsError || 'No snapshots yet.'}</p>
               )}
               <form onSubmit={createSnap} className="grid sm:grid-cols-3 gap-2.5">
                 <input
@@ -845,6 +965,7 @@ function GuestDetailDrawer({
 function CreateGuestDrawer({
   open,
   nodes,
+  defaultNode,
   onClose,
   onCreated,
   toast,
@@ -852,12 +973,13 @@ function CreateGuestDrawer({
 }: {
   open: boolean;
   nodes: string[];
+  defaultNode: string;
   onClose: () => void;
   onCreated: (taskInfo?: { node: string; upid: string; title: string }) => void;
   toast: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   confirm: (opts: ConfirmOptions) => Promise<string | boolean | null>;
 }) {
-  const [node, setNode] = useState(nodes[0] || '');
+  const [node, setNode] = useState(''); // empty until someone picks one
   const [catalog, setCatalog] = useState<any>(null);
   const [type, setType] = useState<'qemu' | 'lxc'>('lxc');
   const [vmid, setVmid] = useState('');
@@ -873,7 +995,7 @@ function CreateGuestDrawer({
   const [sshPublicKeys, setSshPublicKeys] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const activeNode = node && nodes.includes(node) ? node : nodes[0] || '';
+  const activeNode = nodes.includes(node) ? node : defaultNode;
   const requiredContent = type === 'qemu' ? 'images' : 'rootdir';
   const filteredStorages = (catalog?.storages || []).filter((s: any) => {
     if (!s?.content) return true;
@@ -1038,6 +1160,9 @@ function CreateGuestDrawer({
                 ))}
               </select>
             </Field>
+            <p className="text-xs text-[var(--text-muted)]">
+              Need another one? <a href="#templates" className="accent-text underline">Find or upload a template</a>
+            </p>
             <Field label="Initial root password (12+ chars)" hint="Provide a password or an SSH public key below.">
               <input className="nexus-input" type="password" value={rootPassword} onChange={(e) => setRootPassword(e.target.value)} />
             </Field>

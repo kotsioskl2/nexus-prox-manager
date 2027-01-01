@@ -39,7 +39,7 @@ test('Docker adapter talks to an allow-listed mock Engine API over a Unix socket
     if (req.url === '/version') return res.end(JSON.stringify({ Version: '29.2', ApiVersion: '1.53', MinAPIVersion: '1.44' }));
     if (req.url === '/v1.53/info') return res.end(JSON.stringify({ Name: 'test-engine', Containers: 1, ContainersRunning: 1, ContainersStopped: 0 }));
     if (req.url === '/v1.53/containers/json?all=1') return res.end(JSON.stringify([container, { ...container, Id: 'b'.repeat(64), Names: ['/stopped-worker'], Image: 'alpine:latest', State: 'exited', Status: 'Exited (0) 2 days ago', Labels: {} }]));
-    if (req.url === '/v1.53/images/json?all=1') return res.end(JSON.stringify([
+    if (req.url === '/v1.53/images/json') return res.end(JSON.stringify([
       { Id: 'sha256:0123456789abcdef0123', RepoTags: ['nginx:stable', '<none>:<none>'], RepoDigests: ['docker.io/library/nginx@sha256:' + '1'.repeat(64)], Size: 1048576, VirtualSize: 1048576, Created: 123456, Containers: 1 },
       { Id: 'sha256:abcdef0123456789abcd', RepoTags: ['alpine:latest'], RepoDigests: ['docker.io/library/alpine@sha256:' + '2'.repeat(64)], Size: 2097152, VirtualSize: 2097152, Created: 123456, Containers: 0 },
       { Id: 'sha256:11111111111111111111', RepoTags: ['ghcr.io/acme/private:latest'], RepoDigests: ['ghcr.io/acme/private@sha256:' + '4'.repeat(64)], Size: 2097152, VirtualSize: 2097152, Created: 123456, Containers: 0 },
@@ -135,4 +135,139 @@ test('Docker adapter talks to an allow-listed mock Engine API over a Unix socket
   assert.equal(docker.dockerInternals.canonicalTag('nginx'), 'docker.io/library/nginx:latest');
   assert.equal(docker.dockerInternals.canonicalTag('ghcr.io/acme/app:stable'), 'ghcr.io/acme/app:stable');
   assert.throws(() => docker.dockerInternals.canonicalTag('image name:latest'));
+});
+
+test('a container that is slow to stop, or already started, is not a failure; a real Docker error is one', async t => {
+  try { fs.unlinkSync(socketPath); } catch {}
+  let hungUp = false;
+  const engine = http.createServer((req, res) => {
+    if (req.url === '/version') return res.end(JSON.stringify({ Version: '29.2', ApiVersion: '1.53', MinAPIVersion: '1.44' }));
+    if (req.url === `/v1.53/containers/${sampleId}/stop?t=10`) return res.on('close', () => { hungUp = true; }); // Docker answers once it has stopped
+    if (req.url.endsWith('/start')) { res.writeHead(304); return res.end(); }
+    res.writeHead(500); return res.end(JSON.stringify({ message: 'no space left on device' }));
+  });
+  await new Promise((resolve, reject) => { engine.once('error', reject); engine.listen(socketPath, resolve); });
+  t.after(async () => {
+    engine.closeAllConnections();
+    await new Promise(resolve => engine.close(resolve));
+    try { fs.unlinkSync(socketPath); } catch {}
+  });
+  const adapter = await import('../src/docker.js?slow-stop');
+
+  assert.deepEqual(await adapter.performDockerAction({ id: sampleId, action: 'stop', waitMs: 50 }), { accepted: true, id: sampleId, action: 'stop', pending: true });
+  assert.equal(hungUp, false, 'the request stays open, because hanging up could cut the stop short');
+  assert.deepEqual(await adapter.performDockerAction({ id: sampleId, action: 'start' }), { accepted: true, id: sampleId, action: 'start' });
+  await assert.rejects(adapter.performDockerAction({ id: sampleId, action: 'restart' }), /no space left on device/);
+});
+
+test('a Docker answer that breaks off is an error, not an endless wait', async t => {
+  try { fs.unlinkSync(socketPath); } catch {}
+  const engine = http.createServer((req, res) => {
+    if (req.url === '/version') return res.end(JSON.stringify({ ApiVersion: '1.53', MinAPIVersion: '1.44' }));
+    res.writeHead(req.url.includes('/logs') && !req.url.includes(sampleId) ? 404 : 200, { 'content-length': 9000 });
+    res.write('[');
+    return setTimeout(() => res.socket.destroy(), 20); // Docker restarts
+  });
+  await new Promise((resolve, reject) => { engine.once('error', reject); engine.listen(socketPath, resolve); });
+  t.after(async () => {
+    await new Promise(resolve => engine.close(resolve));
+    try { fs.unlinkSync(socketPath); } catch {}
+  });
+  const adapter = await import('../src/docker.js?cut-off');
+  const reason = 'Docker closed the connection before its answer was complete.';
+
+  await assert.rejects(adapter.listDockerContainers(), { message: reason });
+  for (const id of [sampleId, 'gone']) {
+    const error = await new Promise(resolve => adapter.streamDockerContainerLogs({ id, onError: resolve }));
+    assert.equal(error.message, reason);
+  }
+});
+
+test('container health is read from the wording Docker uses', () => {
+  const health = Status => docker.normaliseContainer({ ...container, Status }).health;
+  assert.equal(health('Up 2 hours (healthy)'), 'healthy');
+  assert.equal(health('Up 2 hours (unhealthy)'), 'unhealthy');
+  assert.equal(health('Up 5 seconds (health: starting)'), 'starting');
+  assert.equal(health('Up 2 hours'), null);
+});
+
+test('a limits update reports a limit Docker kept, and stays quiet when everything was applied', async t => {
+  try { fs.unlinkSync(socketPath); } catch {}
+  const hostConfig = { Memory: 512 * 1024 * 1024, NanoCpus: 1_500_000_000, RestartPolicy: { Name: 'always' } };
+  const engine = http.createServer((req, res) => {
+    if (req.url === '/version') return res.end(JSON.stringify({ Version: '29.2', ApiVersion: '1.53', MinAPIVersion: '1.44' }));
+    if (req.url === `/v1.53/containers/${sampleId}/json`) return res.end(JSON.stringify({ Id: sampleId, Name: '/web', HostConfig: hostConfig }));
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      // An engine that takes 0 as "leave as it is": it answers with success and without a warning.
+      for (const [key, value] of Object.entries(JSON.parse(body))) if (value) hostConfig[key] = value;
+      res.end(JSON.stringify({ Warnings: [] }));
+    });
+  });
+  await new Promise((resolve, reject) => { engine.once('error', reject); engine.listen(socketPath, resolve); });
+  t.after(async () => {
+    await new Promise(resolve => engine.close(resolve));
+    try { fs.unlinkSync(socketPath); } catch {}
+  });
+  const adapter = await import('../src/docker.js?limits-read-back');
+  const apply = limits => adapter.updateDockerContainerConfiguration({ id: sampleId, restartPolicy: 'always', confirmation: 'UPDATE web', ...limits });
+
+  assert.deepEqual((await apply({ memoryLimitMb: 768, cpuLimit: 2 })).warnings, []);
+  assert.deepEqual((await apply({ memoryLimitMb: 0, cpuLimit: 0 })).warnings, [
+    'Memory limit not changed: it is still 768 MB.',
+    'CPU limit not changed: it is still 2 cores.',
+  ]);
+});
+
+test('Docker usage figures stay truthful on engines that do not calculate them', async t => {
+  const usedId = 'sha256:' + 'a'.repeat(64);
+  const unusedId = 'sha256:' + 'b'.repeat(64);
+  const digest = char => 'docker.io/library/nginx@sha256:' + char.repeat(64);
+  const crashingId = 'c'.repeat(64);
+  try { fs.unlinkSync(socketPath); } catch {}
+  const engine = http.createServer((req, res) => {
+    const reply = value => res.end(JSON.stringify(value));
+    // API 1.47 (Docker 27): Containers is always -1, meaning "not calculated".
+    if (req.url === '/version') return reply({ Version: '27.5', ApiVersion: '1.47', MinAPIVersion: '1.24' });
+    if (req.url === '/v1.47/containers/json?all=1') return reply([
+      { ...container, ImageID: usedId },
+      { ...container, Id: crashingId, Names: ['/crash-loop'], ImageID: usedId, State: 'restarting', Status: 'Restarting (1) 5 seconds ago' },
+      { ...container, Id: 'd'.repeat(64), Names: ['/frozen'], ImageID: usedId, State: 'paused', Status: 'Up 2 hours (Paused)' },
+      { ...container, Id: 'e'.repeat(64), Names: ['/done'], ImageID: usedId, State: 'exited', Status: 'Exited (0) 2 days ago' },
+    ]);
+    if (req.url === '/v1.47/images/json') return reply([
+      { Id: usedId, RepoTags: ['nginx:stable'], RepoDigests: ['1', '2', '3', '4'].map(digest), Size: 100, Created: 2, Containers: -1 },
+      { Id: unusedId, RepoTags: ['alpine:latest'], RepoDigests: [], Size: 50, Created: 1, Containers: -1 },
+    ]);
+    if (req.url === '/v1.47/system/df') return reply({});
+    if (req.url === '/v1.47/distribution/docker.io/library/nginx:stable/json') return reply({ Descriptor: { Digest: 'sha256:' + '4'.repeat(64) }, Platforms: [{ OS: 'linux' }] });
+    if (req.url === '/v1.47/distribution/docker.io/library/alpine:latest/json') return reply({ Descriptor: { Digest: 'sha256:' + '9'.repeat(64) } });
+    if (req.url === `/v1.47/containers/${sampleId}/json`) return reply({ Id: sampleId, Name: '/web', HostConfig: { NetworkMode: 'host' } });
+    // Docker sends no per-container counters for host networking.
+    if (req.url === `/v1.47/containers/${sampleId}/stats?stream=false`) return reply({ cpu_stats: {}, precpu_stats: {}, memory_stats: {} });
+    res.writeHead(404); return reply({ message: `Unhandled mock path ${req.url}` });
+  });
+  await new Promise((resolve, reject) => { engine.once('error', reject); engine.listen(socketPath, resolve); });
+  t.after(async () => {
+    await new Promise(resolve => engine.close(resolve));
+    try { fs.unlinkSync(socketPath); } catch {}
+  });
+  const old = await import('../src/docker.js?engine-api-1.47');
+
+  const images = await old.listDockerImages();
+  assert.deepEqual(images.map(image => image.containers), [4, 0], 'counted from the container list, never -1');
+
+  const { summary } = await old.getDockerMaintenance();
+  assert.equal(summary.unusedImageCount, 1);
+  assert.equal(summary.unusedImageBytes, 50);
+  assert.equal(summary.stoppedContainerCount, 1, 'paused and restarting containers are not stopped');
+
+  const updates = await old.listDockerImageUpdates();
+  assert.equal(updates.items.find(item => item.reference === 'docker.io/library/nginx:stable').status, 'up-to-date', 'every recorded digest is compared, not only the first three');
+
+  const { stats } = await old.getDockerContainerDetails(sampleId);
+  assert.equal(stats.networkRx, null);
+  assert.equal(stats.networkTx, null);
+  assert.equal(stats.memoryUsage, null);
 });

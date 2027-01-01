@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { config } from './config.js';
+import { connectionError } from './net.js';
 
 const CLIENT_MAX_API_VERSION = '1.57';
 let negotiatedApiVersion = null;
@@ -59,6 +61,7 @@ async function requestDocker(path, { method = 'GET', body = null, timeoutMs = 70
     const req = http.request({ socketPath: socket, path: `${prefix}${path}`, method, timeout: timeoutMs, headers: { Accept: 'application/json', ...headers, ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}) } }, res => {
       const chunks = [];
       let size = 0;
+      res.on('error', error => reject(connectionError(error, 'Docker'))); // without this, a cut-off answer never settles
       res.on('data', chunk => {
         size += chunk.length;
         if (size > 4 * 1024 * 1024) { req.destroy(new Error('Docker API response exceeded 4 MB.')); return; }
@@ -69,7 +72,8 @@ async function requestDocker(path, { method = 'GET', body = null, timeoutMs = 70
         const text = rawBuffer.toString('utf8');
         let data = raw ? rawBuffer : null;
         if (!raw && text) { try { data = JSON.parse(text); } catch { data = text; } }
-        if ((res.statusCode || 500) < 200 || (res.statusCode || 500) >= 300) {
+        // 304: the container was already started or stopped, so there was nothing left to do.
+        if (res.statusCode !== 304 && ((res.statusCode || 500) < 200 || (res.statusCode || 500) >= 300)) {
           const detail = typeof data === 'string' ? data : data?.message || `HTTP ${res.statusCode}`;
           const error = new Error(`Docker API error: ${detail}`);
           error.statusCode = res.statusCode || 500;
@@ -78,7 +82,7 @@ async function requestDocker(path, { method = 'GET', body = null, timeoutMs = 70
       });
     });
     req.on('timeout', () => req.destroy(new Error('Timed out connecting to Docker.')));
-    req.on('error', reject);
+    req.on('error', error => reject(connectionError(error, 'Docker')));
     if (payload) req.write(payload);
     req.end();
   });
@@ -88,7 +92,8 @@ export function normaliseContainer(item) {
   const names = (item.Names || []).map(name => name.replace(/^\//, ''));
   const labels = item.Labels || {};
   const ports = (item.Ports || []).map(port => ({ privatePort: port.PrivatePort, publicPort: port.PublicPort || null, type: port.Type, ip: port.IP || null }));
-  const healthMatch = String(item.Status || '').match(/\((healthy|unhealthy|starting)\)/i);
+  // Docker writes "(healthy)" and "(unhealthy)", but "(health: starting)".
+  const healthMatch = String(item.Status || '').match(/\((?:health: )?(healthy|unhealthy|starting)\)/i);
   return {
     id: item.Id,
     shortId: String(item.Id || '').slice(0, 12),
@@ -124,17 +129,27 @@ export async function listDockerContainers() {
 }
 
 export async function listDockerImages() {
-  const data = await requestDocker('/images/json?all=1');
+  // Without all=1: that also lists intermediate build layers, which are neither images nor dangling.
+  const [data, containers] = await Promise.all([
+    requestDocker('/images/json'),
+    requestDocker('/containers/json?all=1').catch(() => null),
+  ]);
   if (!Array.isArray(data)) throw new Error('Unexpected Docker image inventory response.');
+  // Engines before API 1.51 always report Containers as -1 ("not calculated"), so count them here.
+  const countContainers = item => {
+    const reported = Number(item.Containers ?? -1);
+    if (Number.isInteger(reported) && reported >= 0) return reported;
+    return Array.isArray(containers) ? containers.filter(container => container.ImageID === item.Id).length : null;
+  };
   return data.map(item => ({
     id: String(item.Id || '').replace(/^sha256:/, '').slice(0, 20),
     imageId: item.Id || '',
     tags: (item.RepoTags || []).filter(tag => tag && tag !== '<none>:<none>'),
-    digests: (item.RepoDigests || []).slice(0, 3),
+    digests: item.RepoDigests || [],
     size: Number(item.Size) || 0,
     virtualSize: Number(item.VirtualSize) || 0,
     created: Number(item.Created) || 0,
-    containers: (item.Containers === null || item.Containers === undefined || item.Containers === '') ? null : (Number.isFinite(Number(item.Containers)) ? Number(item.Containers) : null),
+    containers: countContainers(item),
   })).sort((a, b) => (b.created || 0) - (a.created || 0));
 }
 
@@ -258,6 +273,9 @@ export async function listDockerImageUpdates({ maxImages = 40 } = {}) {
   return { checkedAt: new Date().toISOString(), summary, items, readOnly: true, automaticPullEnabled: false };
 }
 
+/** Paused and restarting (crash-looping) containers are not stopped. */
+const ACTIVE_CONTAINER_STATES = new Set(['running', 'paused', 'restarting']);
+
 /** Read-only Docker maintenance report. No prune/delete operations are exposed. */
 export async function getDockerMaintenance() {
   const [images, containers, diskUsage] = await Promise.all([
@@ -267,7 +285,7 @@ export async function getDockerMaintenance() {
   ]);
   const unusedImages = images.filter(image => image.containers === 0);
   const danglingImages = images.filter(image => !image.tags.length);
-  const stoppedContainers = containers.filter(container => String(container.state).toLowerCase() !== 'running');
+  const stoppedContainers = containers.filter(container => !ACTIVE_CONTAINER_STATES.has(String(container.state).toLowerCase()));
   const unhealthyContainers = containers.filter(container => /unhealthy/i.test(String(container.status || '')) || String(container.health || '').toLowerCase() === 'unhealthy');
   const unusedImageBytes = unusedImages.reduce((sum, image) => sum + Math.max(0, image.size), 0);
   const recommendations = [];
@@ -289,6 +307,14 @@ export async function getDockerMaintenance() {
   };
 }
 
+/** CPU limit in cores, 0 when there is none. Older containers use a CFS quota instead of NanoCpus. */
+function cpuLimitOf(hostConfig) {
+  const nanoCpus = Math.max(0, Number(hostConfig?.NanoCpus) || 0);
+  const cpuQuota = Math.max(0, Number(hostConfig?.CpuQuota) || 0);
+  const cpuPeriod = Math.max(0, Number(hostConfig?.CpuPeriod) || 0);
+  return nanoCpus > 0 ? nanoCpus / 1_000_000_000 : (cpuQuota > 0 && cpuPeriod > 0 ? cpuQuota / cpuPeriod : 0);
+}
+
 export async function getDockerContainerDetails(id) {
   const safeId = safeContainerId(id);
   const [inspect, stats] = await Promise.all([
@@ -301,12 +327,12 @@ export async function getDockerContainerDetails(id) {
   const cache = Number(stats?.memory_stats?.stats?.inactive_file || stats?.memory_stats?.stats?.cache || 0);
   const memoryUsage = Math.max(0, Number(stats?.memory_stats?.usage || 0) - cache);
   const memoryLimit = Number(stats?.memory_stats?.limit || 0);
-  const network = Object.values(stats?.networks || {}).reduce((acc, item) => ({ rx: acc.rx + Number(item.rx_bytes || 0), tx: acc.tx + Number(item.tx_bytes || 0) }), { rx: 0, tx: 0 });
+  // Host-network containers have no counters of their own: that is "not reported", not zero traffic.
+  const interfaces = Object.values(stats?.networks || {});
+  const network = interfaces.length
+    ? interfaces.reduce((acc, item) => ({ rx: acc.rx + Number(item.rx_bytes || 0), tx: acc.tx + Number(item.tx_bytes || 0) }), { rx: 0, tx: 0 })
+    : { rx: null, tx: null };
   const restart = inspect.HostConfig?.RestartPolicy || {};
-  const nanoCpus = Math.max(0, Number(inspect.HostConfig?.NanoCpus) || 0);
-  const cpuQuota = Math.max(0, Number(inspect.HostConfig?.CpuQuota) || 0);
-  const cpuPeriod = Math.max(0, Number(inspect.HostConfig?.CpuPeriod) || 0);
-  const configuredCpuLimit = nanoCpus > 0 ? nanoCpus / 1_000_000_000 : (cpuQuota > 0 && cpuPeriod > 0 ? cpuQuota / cpuPeriod : 0);
   return {
     id: inspect.Id,
     name: String(inspect.Name || '').replace(/^\//, ''),
@@ -318,7 +344,7 @@ export async function getDockerContainerDetails(id) {
       restartPolicy: restart.Name || 'no',
       restartMaximumRetryCount: Math.max(0, Number(restart.MaximumRetryCount) || 0),
       memoryLimitBytes: Math.max(0, Number(inspect.HostConfig?.Memory) || 0),
-      cpuLimit: configuredCpuLimit,
+      cpuLimit: cpuLimitOf(inspect.HostConfig),
       networkMode: inspect.HostConfig?.NetworkMode || 'default',
       composeProject: inspect.Config?.Labels?.['com.docker.compose.project'] || null,
       composeService: inspect.Config?.Labels?.['com.docker.compose.service'] || null,
@@ -326,17 +352,20 @@ export async function getDockerContainerDetails(id) {
     mounts: (inspect.Mounts || []).map(m => ({ type: m.Type, source: m.Source, destination: m.Destination, mode: m.Mode, rw: m.RW })),
     ports: inspect.NetworkSettings?.Ports || {},
     networks: Object.keys(inspect.NetworkSettings?.Networks || {}),
-    stats: stats ? { cpuPercent: systemDelta > 0 ? Math.max(0, cpuDelta / systemDelta * cpuCount * 100) : 0, memoryUsage, memoryLimit, memoryPercent: memoryLimit > 0 ? memoryUsage / memoryLimit * 100 : 0, networkRx: network.rx, networkTx: network.tx } : null,
+    stats: stats ? { cpuPercent: systemDelta > 0 ? Math.max(0, cpuDelta / systemDelta * cpuCount * 100) : 0, memoryUsage: stats.memory_stats?.usage === undefined ? null : memoryUsage, memoryLimit, memoryPercent: memoryLimit > 0 ? memoryUsage / memoryLimit * 100 : 0, networkRx: network.rx, networkTx: network.tx } : null,
   };
 }
 
-export async function performDockerAction({ id, action }) {
+export async function performDockerAction({ id, action, waitMs = 30_000 }) {
   const safeId = safeContainerId(id);
   const actions = new Set(['start', 'stop', 'restart']);
   if (!actions.has(action)) throw new Error('Unsupported Docker action.');
   const suffix = action === 'stop' ? '?t=10' : '';
-  await requestDocker(`/containers/${safeId}/${action}${suffix}`, { method: 'POST' });
-  return { accepted: true, id, action };
+  // Docker only answers when it is done: after 10 seconds for a container that ignores the stop signal, or later if it is allowed
+  // more time. No answer yet is therefore not a failure. The request stays open, because hanging up could cut the stop short.
+  const request = requestDocker(`/containers/${safeId}/${action}${suffix}`, { method: 'POST', timeoutMs: 10 * 60_000 });
+  const pending = await Promise.race([request.then(() => false), delay(waitMs, true, { ref: false })]);
+  return { accepted: true, id, action, ...(pending ? { pending: true } : {}) };
 }
 
 
@@ -379,7 +408,16 @@ export async function updateDockerContainerConfiguration({ id, memoryLimitMb, cp
     throw new Error(`New memory limit (${memoryLimitMb} MB) exceeds the container's current MemorySwap limit (${swapMb} MB). Raise MemorySwap or set it to unlimited (-1) in Docker before increasing the memory limit.`);
   }
   const result = await requestDocker(`/containers/${safeId}/update`, { method: 'POST', body: update, timeoutMs: 15000 });
-  return { accepted: true, id: current.Id, name, configuration: update, warnings: Array.isArray(result?.Warnings) ? result.Warnings.slice(0, 10).map(value => String(value).slice(0, 300)) : [] };
+  const warnings = Array.isArray(result?.Warnings) ? result.Warnings.slice(0, 10).map(value => String(value).slice(0, 300)) : [];
+  // Docker can accept an update and still keep an old limit, so report what is in effect instead of what was asked for.
+  const applied = await requestDocker(`/containers/${safeId}/json`).catch(() => null);
+  if (applied?.HostConfig) {
+    const memoryMb = Math.round((Number(applied.HostConfig.Memory) || 0) / (1024 * 1024));
+    const cpus = cpuLimitOf(applied.HostConfig);
+    if (memoryMb !== Number(memoryLimitMb)) warnings.push(`Memory limit not changed: it is still ${memoryMb ? `${memoryMb} MB` : 'unlimited'}.`);
+    if (Math.abs(cpus - Number(cpuLimit)) > 0.001) warnings.push(`CPU limit not changed: it is still ${cpus ? `${cpus} core${cpus === 1 ? '' : 's'}` : 'unlimited'}.`);
+  }
+  return { accepted: true, id: current.Id, name, configuration: update, warnings };
 }
 
 export async function getDockerContainerLogs({ id, tail = 100 }) {
@@ -409,12 +447,14 @@ export async function streamDockerContainerLogs({ id, tail = 100, onLine, onErro
   const safeTail = Math.max(1, Math.min(200, Number(tail) || 100));
   await negotiateApiVersion();
   const socket = socketPath();
+  const fail = error => { if (!signal?.aborted) onError?.(connectionError(error, 'Docker')); };
   const req = http.request({
     socketPath: socket,
     path: `/${negotiatedApiVersion}/containers/${safeId}/logs?stdout=1&stderr=1&follow=1&timestamps=1&tail=${safeTail}`,
     method: 'GET',
     headers: { Accept: 'application/octet-stream' },
   }, res => {
+    res.on('error', fail);
     if ((res.statusCode || 500) < 200 || (res.statusCode || 500) >= 300) {
       let msg = '';
       res.on('data', chunk => { if (msg.length < 1024) msg += chunk.toString('utf8'); });
@@ -455,11 +495,8 @@ export async function streamDockerContainerLogs({ id, tail = 100, onLine, onErro
       }
       onClose?.();
     });
-    res.on('error', err => onError?.(err));
   });
-  req.on('error', err => {
-    if (!signal?.aborted) onError?.(err);
-  });
+  req.on('error', fail);
   if (signal) {
     const abort = () => { req.destroy(); };
     if (signal.aborted) abort();

@@ -470,7 +470,7 @@ async function loadOperations() {
       api(`/api/nodes/${encodeURIComponent(node)}/firewall`),
       api(`/api/nodes/${encodeURIComponent(node)}/sdn`),
       api('/api/cluster/health'),
-      api('/api/pbs'),
+      api('/api/pbs').catch(() => null), // PBS being down must not empty the rest of the page
     ]);
     state.operations = inventory;
     state.hostMaintenance = hostMaintenance;

@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import https from 'node:https';
 import { URLSearchParams } from 'node:url';
 import { config } from './config.js';
+import { connectionError } from './net.js';
+import { averageBuckets } from './samples.js';
 
 const MAX_PVE_RESPONSE_BYTES = 10 * 1024 * 1024;
 const finiteOrNull = (v) => (v === null || v === undefined || v === '') ? null : (Number.isFinite(Number(v)) ? Number(v) : null);
@@ -9,7 +11,7 @@ const finiteOrNull = (v) => (v === null || v === undefined || v === '') ? null :
 let cachedCaPath = '';
 let cachedCaMtimeMs = -1;
 let cachedCaPem = null;
-function getCaCert() {
+export function getCaCert() {
   if (!config.caFile) return null;
   const { mtimeMs } = fs.statSync(config.caFile);
   if (config.caFile !== cachedCaPath || mtimeMs !== cachedCaMtimeMs || !cachedCaPem) {
@@ -20,7 +22,21 @@ function getCaCert() {
   return cachedCaPem;
 }
 
-function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders = {} } = {}) {
+/** The parsed answer of Proxmox, or an error that says why it refused. */
+export function readAnswer(response, raw) {
+  const status = response.statusCode || 500;
+  let parsed;
+  try { parsed = raw ? JSON.parse(raw) : {}; }
+  catch { throw new Error(`Proxmox returned non-JSON data (HTTP ${response.statusCode}).`); }
+  if (status < 200 || status >= 300) {
+    // Some Proxmox versions give the reason ("Permission check failed (…)") only in the HTTP status line.
+    const detail = parsed?.errors ? JSON.stringify(parsed.errors) : (parsed?.message || `HTTP ${response.statusCode} ${response.statusMessage || ''}`.trim());
+    throw new Error(`Proxmox API error: ${detail}`);
+  }
+  return parsed;
+}
+
+export function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders = {}, includeEnvelope = false, timeoutMs = config.requestTimeoutMs } = {}) {
   return new Promise((resolve, reject) => {
     const target = new URL(`/api2/json${path}`, config.pveUrl);
     const headers = {
@@ -37,7 +53,7 @@ function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders =
     const options = {
       method,
       headers,
-      timeout: config.requestTimeoutMs,
+      timeout: timeoutMs,
       ...(config.caFile ? { ca: getCaCert() } : {}),
     };
     const request = https.request(target, options, (response) => {
@@ -45,6 +61,7 @@ function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders =
       let rawBytes = 0;
       let exceeded = false;
       response.setEncoding('utf8');
+      response.on('error', error => reject(connectionError(error, 'Proxmox'))); // without this, a cut-off answer never settles
       response.on('data', chunk => {
         if (exceeded) return;
         rawBytes += Buffer.byteLength(chunk);
@@ -57,24 +74,20 @@ function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders =
       });
       response.on('end', () => {
         if (exceeded) return;
-        let parsed;
-        try { parsed = raw ? JSON.parse(raw) : {}; }
-        catch { return reject(new Error(`Proxmox returned non-JSON data (HTTP ${response.statusCode}).`)); }
-        if ((response.statusCode || 500) < 200 || (response.statusCode || 500) >= 300) {
-          const detail = parsed?.errors ? JSON.stringify(parsed.errors) : (parsed?.message || `HTTP ${response.statusCode}`);
-          return reject(new Error(`Proxmox API error: ${detail}`));
-        }
-        resolve(parsed.data);
+        try {
+          const parsed = readAnswer(response, raw);
+          resolve(includeEnvelope ? parsed : parsed.data);
+        } catch (error) { reject(error); }
       });
     });
     request.on('timeout', () => request.destroy(new Error('Timed out connecting to Proxmox.')));
-    request.on('error', reject);
+    request.on('error', error => reject(connectionError(error, 'Proxmox')));
     if (payload) request.write(payload);
     request.end();
   });
 }
 
-function safeNodeName(value) {
+export function safeNodeName(value) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(value)) {
     throw new Error('Invalid Proxmox node name.');
   }
@@ -86,7 +99,7 @@ function safeResourceType(value) {
   return value;
 }
 
-function safeVmid(value) {
+export function safeVmid(value) {
   const id = Number(value);
   if (!Number.isInteger(id) || id < 100 || id > 999999999) throw new Error('Invalid VM/CT ID.');
   return id;
@@ -105,18 +118,23 @@ export async function getOverview() {
       return { ...node, details: null, statusError: error.message };
     }
   }));
+  // Proxmox returns nodes in a random order on every request.
+  nodeDetails.sort((a, b) => String(a.node).localeCompare(String(b.node)));
+  let tasksError = '';
   const tasksByNode = await Promise.all(nodeDetails.map(async (node) => {
     try {
       const tasks = await pveRequest(`/nodes/${safeNodeName(node.node)}/tasks?limit=8&source=all&start=0`);
       return (tasks || []).map(task => ({ ...task, node: node.node }));
-    } catch { return []; }
+    } catch (error) { tasksError ||= error.message; return []; }
   }));
+  const tasks = tasksByNode.flat().sort((a, b) => (b.starttime || 0) - (a.starttime || 0)).slice(0, 20);
   return {
     connected: true,
     version: await pveRequest('/version').catch(() => null),
     nodes: nodeDetails,
     resources: resources || [],
-    tasks: tasksByNode.flat().sort((a, b) => (b.starttime || 0) - (a.starttime || 0)).slice(0, 20),
+    tasks,
+    tasksError: tasks.length ? '' : tasksError, // an empty list must not look like "nothing happened"
     fetchedAt: new Date().toISOString(),
   };
 }
@@ -206,24 +224,25 @@ export async function getClusterHealth() {
   });
 }
 
-const RRD_TIMEFRAMES = new Set(['hour', 'day', 'week', 'month', 'year']);
+const RRD_SECONDS = { hour: 3600, day: 86400, week: 604800, month: 2592000, year: 31536000 };
+const MAX_RRD_POINTS = 480;
 const finiteMetric = value => {
   if (value === null || value === undefined || value === '') return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
 };
 
-/** Convert Proxmox RRD rows into a small, stable shape for the dashboard. */
+/** Convert Proxmox RRD rows into a small, stable shape. Nodes report memused/memtotal, guests mem/maxmem; CPU is always a fraction. */
 export function normalizeNodeRrd(rows) {
   if (!Array.isArray(rows)) return [];
   return rows.map(row => {
     const time = finiteMetric(row?.time);
     const cpu = finiteMetric(row?.cpu);
-    const memoryUsed = finiteMetric(row?.mem);
-    const memoryTotal = finiteMetric(row?.maxmem);
+    const memoryUsed = finiteMetric(row?.memused ?? row?.mem);
+    const memoryTotal = finiteMetric(row?.memtotal ?? row?.maxmem);
     return {
       time: time === null ? null : Math.round(time * 1000),
-      cpuPercent: cpu === null ? null : Math.max(0, Math.min(100, cpu <= 1 ? cpu * 100 : cpu)),
+      cpuPercent: cpu === null ? null : Math.max(0, Math.min(100, cpu * 100)),
       memoryPercent: memoryTotal > 0 && memoryUsed !== null ? Math.max(0, Math.min(100, memoryUsed / memoryTotal * 100)) : null,
       networkIn: finiteMetric(row?.netin),
       networkOut: finiteMetric(row?.netout),
@@ -231,14 +250,49 @@ export function normalizeNodeRrd(rows) {
   }).filter(point => point.time !== null && (point.cpuPercent !== null || point.memoryPercent !== null)).sort((a, b) => a.time - b.time);
 }
 
+/** RRD rows of exactly the period asked for: Proxmox 8 sends up to 45% more, so its "day" is 35 hours. */
+async function readRrd(path, timeframe) {
+  if (!Object.hasOwn(RRD_SECONDS, timeframe)) throw new Error('Unsupported RRD timeframe. Choose hour, day, week, month or year.');
+  const rows = await pveRequest(`${path}/rrddata?timeframe=${timeframe}&cf=AVERAGE`);
+  if (!Array.isArray(rows)) return [];
+  const newest = rows.reduce((latest, row) => Math.max(latest, Number(row?.time) || 0), 0);
+  return rows.filter(row => Number(row?.time) > newest - RRD_SECONDS[timeframe]);
+}
+
+/**
+ * Averages and peak of the whole period, before the history is thinned for the chart. Each sample counts for the
+ * time it stands for: after an upgrade to Proxmox 9, an old one covers 12 hours and a new one 30 minutes.
+ */
+function summarizeRrd(samples) {
+  const weights = samples.map(({ time }, i) => {
+    const step = Math.min(time - (samples[i - 1]?.time ?? -Infinity), (samples[i + 1]?.time ?? Infinity) - time);
+    return Number.isFinite(step) ? step : 1;
+  });
+  const average = key => {
+    let sum = 0; let total = 0;
+    samples.forEach((sample, i) => {
+      if (sample[key] === null) return;
+      sum += sample[key] * weights[i];
+      total += weights[i];
+    });
+    return total ? sum / total : null;
+  };
+  const cpu = samples.map(sample => sample.cpuPercent).filter(value => value !== null);
+  return {
+    cpuAvgPercent: average('cpuPercent'),
+    cpuPeakPercent: cpu.length ? Math.max(...cpu) : null,
+    memoryAvgPercent: average('memoryPercent'),
+  };
+}
+
 export async function getNodeRrd({ node, timeframe = 'hour' }) {
   const safeNode = safeNodeName(node);
-  if (!RRD_TIMEFRAMES.has(timeframe)) throw new Error('Unsupported RRD timeframe. Choose hour, day, week, month or year.');
-  const rows = await pveRequest(`/nodes/${safeNode}/rrddata?timeframe=${timeframe}&cf=AVERAGE`);
+  const samples = normalizeNodeRrd(await readRrd(`/nodes/${safeNode}`, timeframe));
   return {
     node,
     timeframe,
-    samples: normalizeNodeRrd(rows).slice(-600),
+    samples: averageBuckets(samples, MAX_RRD_POINTS),
+    summary: summarizeRrd(samples),
     fetchedAt: new Date().toISOString(),
   };
 }
@@ -326,9 +380,8 @@ export async function getResourceRrd({ node, type, vmid, timeframe = 'hour' }) {
   const safeNode = safeNodeName(node);
   const safeType = safeResourceType(type);
   const safeId = safeVmid(vmid);
-  if (!RRD_TIMEFRAMES.has(timeframe)) throw new Error('Unsupported RRD timeframe. Choose hour, day, week, month or year.');
-  const rows = await pveRequest(`/nodes/${safeNode}/${safeType}/${safeId}/rrddata?timeframe=${timeframe}&cf=AVERAGE`);
-  return { node, type: safeType, vmid: safeId, timeframe, samples: normalizeNodeRrd(rows).slice(-600), fetchedAt: new Date().toISOString() };
+  const samples = normalizeNodeRrd(await readRrd(`/nodes/${safeNode}/${safeType}/${safeId}`, timeframe));
+  return { node, type: safeType, vmid: safeId, timeframe, samples: averageBuckets(samples, MAX_RRD_POINTS), summary: summarizeRrd(samples), fetchedAt: new Date().toISOString() };
 }
 
 /** Normalize Proxmox storage RRD data; all capacity values are bytes. */
@@ -347,15 +400,14 @@ export function normalizeStorageRrd(rows) {
       free: Math.max(0, total - safeUsed),
       usagePercent: Math.max(0, Math.min(100, safeUsed / total * 100)),
     };
-  }).filter(Boolean).sort((a, b) => a.time - b.time).slice(-600);
+  }).filter(Boolean).sort((a, b) => a.time - b.time);
 }
 
 export async function getStorageRrd({ node, storage, timeframe = 'day' }) {
   const safeNode = safeNodeName(node);
   if (typeof storage !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(storage)) throw new Error('Invalid storage identifier.');
-  if (!RRD_TIMEFRAMES.has(timeframe)) throw new Error('Unsupported RRD timeframe. Choose hour, day, week, month or year.');
-  const rows = await pveRequest(`/nodes/${safeNode}/storage/${encodeURIComponent(storage)}/rrddata?timeframe=${timeframe}&cf=AVERAGE`);
-  return { node, storage, timeframe, samples: normalizeStorageRrd(rows), fetchedAt: new Date().toISOString() };
+  const rows = await readRrd(`/nodes/${safeNode}/storage/${encodeURIComponent(storage)}`, timeframe);
+  return { node, storage, timeframe, samples: averageBuckets(normalizeStorageRrd(rows), MAX_RRD_POINTS), fetchedAt: new Date().toISOString() };
 }
 
 /** Normalize host interface data into a stable, read-only network inventory. */
@@ -366,6 +418,7 @@ export function normalizeNetworkInventory(items) {
     const vlanAwareValue = item.bridge_vlan_aware ?? item.vlan_aware ?? false;
     const vlanAware = vlanAwareValue === true || vlanAwareValue === 1 || vlanAwareValue === '1' || String(vlanAwareValue).toLowerCase() === 'yes';
     const vlanIds = String(item.bridge_vids || '').trim();
+    const vlanId = Number(item['vlan-id'] ?? item.vlanid ?? item.tag);
     return {
       iface: String(item.iface || item.name || 'unknown'),
       type: String(item.type || 'unknown'),
@@ -382,7 +435,7 @@ export function normalizeNetworkInventory(items) {
       bridgePorts: splitList(item.bridge_ports),
       vlanAware,
       vlanIds,
-      vlanId: Number.isInteger(Number(item.vlanid ?? item.tag)) && Number(item.vlanid ?? item.tag) > 0 ? Number(item.vlanid ?? item.tag) : null,
+      vlanId: Number.isInteger(vlanId) && vlanId > 0 ? vlanId : null,
       bondMode: String(item.bond_mode || item.mode || ''),
       bondSlaves: splitList(item.slaves || item.bond_slaves),
       comments: String(item.comments || item.comment || ''),
@@ -446,10 +499,13 @@ export async function getNodeSdnInventory(node) {
   }, node);
 }
 
+/** Proxmox capitalizes APT fields (Package, OldVersion, Enabled, URIs), so read them in lower case. */
+const lowerCaseKeys = item => Object.fromEntries(Object.entries(item || {}).map(([key, value]) => [key.toLowerCase(), value]));
+
 /** Normalize read-only package, repository and APT transaction information. */
 export function normalizeAptMaintenance({ updates, repositories, history, errors = {} }, node) {
   const files = Array.isArray(repositories?.files) ? repositories.files : [];
-  const normalizedRepositories = files.flatMap(file => (Array.isArray(file.repositories) ? file.repositories : []).map(repo => ({
+  const normalizedRepositories = files.flatMap(file => (Array.isArray(file.repositories) ? file.repositories : []).map(lowerCaseKeys).map(repo => ({
     path: String(file.path || ''),
     enabled: repo.enabled === true || repo.enabled === 1 || repo.enabled === '1',
     types: Array.isArray(repo.types) ? repo.types.map(String) : [],
@@ -460,10 +516,10 @@ export function normalizeAptMaintenance({ updates, repositories, history, errors
   })));
   return {
     node,
-    updates: (Array.isArray(updates) ? updates : []).map(item => ({
+    updates: (Array.isArray(updates) ? updates : []).map(lowerCaseKeys).map(item => ({
       package: String(item.package || item.name || 'Unknown package'),
       title: String(item.title || ''),
-      currentVersion: String(item['old-version'] || item.old_version || ''),
+      currentVersion: String(item.oldversion || item['old-version'] || item.old_version || ''),
       availableVersion: String(item.version || ''),
       section: String(item.section || ''),
       priority: String(item.priority || ''),
@@ -646,15 +702,31 @@ export async function createResourceSnapshot({ node, type, vmid, name, descripti
   return { task: data, accepted: true };
 }
 
-export async function getTaskDetails({ node, upid }) {
+const TASK_LOG_LINES = 200;
+
+function taskPath({ node, upid }) {
   const safeNode = safeNodeName(node);
-  if (typeof upid !== 'string' || !/^UPID:[A-Za-z0-9+:.!_@-]{8,512}$/.test(upid)) throw new Error('Invalid task identifier.');
-  const encoded = encodeURIComponent(upid);
-  const [status, log] = await Promise.all([
-    pveRequest(`/nodes/${safeNode}/tasks/${encoded}/status`),
-    pveRequest(`/nodes/${safeNode}/tasks/${encoded}/log?limit=200`),
-  ]);
-  return { status, log: Array.isArray(log) ? log : [] };
+  // A task that downloads a file carries the file's name, so any visible character may appear except a slash.
+  if (typeof upid !== 'string' || !/^UPID:[\x21-\x2e\x30-\x7e]{8,512}$/.test(upid)) throw new Error('Invalid task identifier.');
+  return `/nodes/${safeNode}/tasks/${encodeURIComponent(upid)}`;
+}
+
+export async function getTaskStatus(task) {
+  return pveRequest(`${taskPath(task)}/status`);
+}
+
+export async function stopTask(task) {
+  return pveRequest(taskPath(task), { method: 'DELETE' });
+}
+
+export async function getTaskDetails(task) {
+  const readLog = start => pveRequest(`${taskPath(task)}/log?start=${start}&limit=${TASK_LOG_LINES}`, { includeEnvelope: true });
+  const [status, head] = await Promise.all([getTaskStatus(task), readLog(0)]);
+  // The end of a log says how the task went, so a long log loses its start instead.
+  const skipped = Math.max(0, Number(head.total || 0) - TASK_LOG_LINES);
+  const { data } = skipped ? await readLog(skipped) : head;
+  const log = Array.isArray(data) ? data : [];
+  return { status, log: skipped ? [{ n: 0, t: `… ${skipped} earlier lines are not shown` }, ...log] : log };
 }
 
 export async function runNodeBackup({ node, vmid, storage, mode = 'snapshot', compress = 'zstd' }) {
@@ -664,14 +736,25 @@ export async function runNodeBackup({ node, vmid, storage, mode = 'snapshot', co
   if (!['zstd', 'gzip', 'lzo', 'none', '0'].includes(compress)) throw new Error('Invalid backup compression.');
   const pveCompress = compress === 'none' ? '0' : compress;
   const data = await pveRequest(`/nodes/${safeNode}/vzdump`, { method: 'POST', body: { vmid: safeId, storage, mode, compress: pveCompress } });
+  // Proxmox answers a plain "OK" and backs up nothing when the guest has moved to another node.
+  if (!String(data).startsWith('UPID:')) throw new Error(`Proxmox started no backup: guest ${safeId} is not on node ${node}.`);
   return { task: data, accepted: true };
+}
+
+/** Drive temperature in °C: ATA attribute 194 (else 190), or the "Temperature:" line of NVMe and SAS drives. */
+function smartTemperature(smart) {
+  const attributes = Array.isArray(smart?.attributes) ? smart.attributes : [];
+  const readings = [194, 190].map(id => attributes.find(item => Number(item?.id) === id)?.raw);
+  readings.push(String(smart?.text || '').match(/^\s*(?:Current Drive )?Temperature:\s*(\d+)/mi)?.[1]);
+  // A raw value can hold more than the temperature, such as "38 (Min/Max 20/45)".
+  return readings.map(raw => Number.parseInt(raw, 10)).find(value => value > 0 && value < 130) ?? null;
 }
 
 export async function getDiskSmart({ node, disk }) {
   const safeNode = safeNodeName(node);
   if (typeof disk !== 'string' || !/^\/dev\/[a-zA-Z0-9._/-]{1,120}$/.test(disk) || disk.includes('..')) throw new Error('Invalid disk device path.');
   const data = await pveRequest(`/nodes/${safeNode}/disks/smart?disk=${encodeURIComponent(disk)}`);
-  return data || {};
+  return { ...data, temperature: smartTemperature(data) };
 }
 
 export async function rollbackResourceSnapshot({ node, type, vmid, snapshot, confirmation }) {
@@ -892,7 +975,7 @@ function safePositiveInt(value, label, min, max) {
   if (!Number.isInteger(number) || number < min || number > max) throw new Error(`${label} must be a whole number between ${min} and ${max}.`);
   return number;
 }
-function safeStorageId(value) {
+export function safeStorageId(value) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(value)) throw new Error('Invalid storage identifier.');
   return value;
 }
@@ -919,7 +1002,7 @@ function safeSshPublicKeys(value) {
 
 function safeVolumeId(value, kind) {
   const prefix = kind === 'iso' ? 'iso' : 'vztmpl';
-  if (typeof value !== 'string' || value.length > 220 || !new RegExp(`^[a-zA-Z0-9._-]{1,64}:${prefix}/[a-zA-Z0-9._+()-]{1,140}$`).test(value)) {
+  if (typeof value !== 'string' || value.length > 220 || !new RegExp(`^[a-zA-Z0-9._-]{1,64}:${prefix}/[a-zA-Z0-9._+=~()-]{1,140}$`).test(value)) {
     throw new Error(`Select a valid Proxmox ${kind === 'iso' ? 'ISO image' : 'container template'}.`);
   }
   return value;
@@ -931,7 +1014,7 @@ export function normalizeProvisioningCapacity(status, resources, node) {
   const memoryTotalBytes = numberOrNull(status?.memory?.total);
   const memoryUsedBytes = numberOrNull(status?.memory?.used);
   const guests = (Array.isArray(resources) ? resources : []).filter(item =>
-    item && item.node === node && ['qemu', 'lxc'].includes(item.type),
+    item && item.node === node && ['qemu', 'lxc'].includes(item.type) && !Number(item.template), // a template never runs
   );
   const allocatedVcpu = guests.reduce((sum, item) => sum + (numberOrNull(item.maxcpu) || 0), 0);
   const allocatedMemoryBytes = guests.reduce((sum, item) => sum + (numberOrNull(item.maxmem) || 0), 0);
@@ -949,11 +1032,12 @@ export function normalizeProvisioningCapacity(status, resources, node) {
 
 export async function getProvisioningCatalog(node) {
   const safeNode = safeNodeName(node);
-  const [storageItems, networkItems, resources, nodeStatus] = await Promise.all([
+  const [storageItems, networkItems, resources, nodeStatus, freeVmid] = await Promise.all([
     pveRequest(`/nodes/${safeNode}/storage`),
     pveRequest(`/nodes/${safeNode}/network`),
     pveRequest('/cluster/resources?type=vm'),
     pveRequest(`/nodes/${safeNode}/status`).catch(error => ({ _error: error.message })),
+    pveRequest('/cluster/nextid').catch(() => null), // also knows the guests this token may not see
   ]);
   const storage = (storageItems || []).filter(item => item && item.storage && item.active !== 0 && item.active !== false);
   const isoVolumes = [], templates = [];
@@ -976,7 +1060,7 @@ export async function getProvisioningCatalog(node) {
   const bridges = (networkItems || []).filter(item => item.type === 'bridge' && item.iface && item.active !== 0).map(item => item.iface).filter(value => /^[a-zA-Z0-9._-]{1,32}$/.test(value));
   const usedIds = (resources || []).filter(item => item.vmid !== undefined).map(item => Number(item.vmid)).filter(Number.isInteger);
   const used = new Set(usedIds);
-  let nextVmid = 100;
+  let nextVmid = Number(freeVmid) || 100;
   while (used.has(nextVmid) && nextVmid < 999999999) nextVmid++;
   return {
     node,
@@ -1009,8 +1093,12 @@ export function validateCreateGuestInput(input) {
   const template = safeVolumeId(input.template, 'vztmpl');
   const sshPublicKeys = safeSshPublicKeys(input.sshPublicKeys);
   const rootPassword = safeLxcPassword(input.rootPassword);
-  if (!sshPublicKeys && !rootPassword) throw new Error('Provide an SSH public key or an initial LXC root password.');
-  return { node, type, vmid, name, cores, memory, diskGb, storage, bridge, template, sshPublicKeys, rootPassword, swap: safePositiveInt(input.swap ?? 512, 'Swap (MB)', 0, 16384) };
+  const rootShell = input.rootShell === true; // its terminal opens as root, so there is always a way in
+  if (!rootShell && !sshPublicKeys && !rootPassword) throw new Error('Provide an SSH public key or an initial LXC root password.');
+  return {
+    node, type, vmid, name, cores, memory, diskGb, storage, bridge, template, sshPublicKeys, rootPassword, rootShell,
+    swap: safePositiveInt(input.swap ?? 512, 'Swap (MB)', 0, 16384), nesting: input.nesting !== false, onboot: input.onboot === true,
+  };
 }
 
 export function validateStorageCapacity({ availableBytes, diskGb }) {
@@ -1047,10 +1135,26 @@ export async function createGuest(input) {
   const body = {
     vmid: guest.vmid, hostname: guest.name, ostemplate: guest.template, cores: guest.cores,
     memory: guest.memory, swap: guest.swap, rootfs: `${guest.storage}:${guest.diskGb}`,
-    net0: `name=eth0,bridge=${guest.bridge},ip=dhcp`, unprivileged: 1, onboot: 0, start: 0,
+    net0: `name=eth0,bridge=${guest.bridge},ip=dhcp`, unprivileged: 1, onboot: guest.onboot ? 1 : 0, start: 0,
+    ...(guest.nesting ? { features: 'nesting=1' } : {}), // Proxmox's own default for new containers; systemd needs it
+    ...(guest.rootShell ? { cmode: 'shell' } : {}),
     ...(guest.sshPublicKeys ? { 'ssh-public-keys': guest.sshPublicKeys } : {}),
     ...(guest.rootPassword ? { password: guest.rootPassword } : {}),
   };
-  const task = await pveRequest(`/nodes/${guest.node}/lxc`, { method: 'POST', body });
+  const task = await pveRequest(`/nodes/${guest.node}/lxc`, { method: 'POST', body, timeoutMs: Math.max(30_000, config.requestTimeoutMs) });
   return { accepted: true, task, guest: { node: guest.node, type: guest.type, vmid: guest.vmid, name: guest.name } };
+}
+
+/** Creates a container with the next free ID, or with the given one. */
+export async function createContainer({ vmid = null, ...guest }) {
+  for (let attempt = 1; ; attempt++) {
+    const id = vmid ?? Number(await pveRequest('/cluster/nextid'));
+    try {
+      const { task } = await createGuest({ ...guest, vmid: id });
+      return { task, vmid: id };
+    } catch (error) {
+      // Someone else can take the free ID between asking and creating.
+      if (vmid || attempt >= 3 || !/already (exists|in use)/i.test(error.message)) throw error;
+    }
+  }
 }

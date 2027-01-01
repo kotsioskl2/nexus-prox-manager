@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { averageBuckets } from './samples.js';
 
+const MAX_METRICS = 7500; // one sample a minute: 24 h for five nodes
+const MAX_METRIC_FILE_BYTES = 2 * 1024 * 1024; // larger than MAX_METRICS lines, or every sample would rewrite the file
 const dataDir = () => process.env.NEXUS_DATA_DIR || '/data';
 const policyFile = () => path.join(dataDir(), 'backup-policies.json');
 const metricFile = () => path.join(dataDir(), 'metrics.jsonl');
@@ -168,14 +171,14 @@ export function updateBackupPolicy(id, patch) {
   writePolicies(items); return items[index];
 }
 export function recordMetric({ at = new Date().toISOString(), node, cpu, memoryPercent, memoryUsed, memoryTotal, uptime }) {
-  const sample = { at, node: String(node || '').slice(0, 64), cpu: clamp(cpu), memoryPercent: clamp(memoryPercent), memoryUsed: finite(memoryUsed), memoryTotal: finite(memoryTotal), uptime: finite(uptime) };
-  memoryMetrics.push(sample); if (memoryMetrics.length > 2000) memoryMetrics.shift();
+  const sample = { at, node: String(node || '').slice(0, 64), cpu: reading(cpu, 100), memoryPercent: reading(memoryPercent, 100), memoryUsed: reading(memoryUsed), memoryTotal: reading(memoryTotal), uptime: reading(uptime) };
+  memoryMetrics.push(sample); if (memoryMetrics.length > MAX_METRICS) memoryMetrics.shift();
   try {
     ensureDir();
     const file = metricFile();
     fs.appendFileSync(file, `${JSON.stringify(sample)}\n`, { mode: 0o600 });
-    if (fs.statSync(file).size > 1024 * 1024) {
-      const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-2000);
+    if (fs.statSync(file).size > MAX_METRIC_FILE_BYTES) {
+      const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-MAX_METRICS);
       const tmp = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, `${lines.join('\n')}\n`, { mode: 0o600 });
       fs.renameSync(tmp, file);
@@ -185,18 +188,43 @@ export function recordMetric({ at = new Date().toISOString(), node, cpu, memoryP
 }
 function finite(value) { const n = Number(value); return Number.isFinite(n) && n >= 0 ? n : 0; }
 function clamp(value) { return Math.max(0, Math.min(100, finite(value))); }
+/** A measured value within 0–max, or null when it is missing: no reading is not the same as 0. */
+function reading(value, max = Infinity) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return null;
+  return Math.max(0, Math.min(max, Number(value)));
+}
+/**
+ * Runs one job at a time. A job that hangs blocks the next ones for `maxMs` at most, so a single stuck
+ * request can never stop every later backup and alert.
+ */
+export function oneAtATime(job, maxMs, clock = Date.now) {
+  let startedAt = null;
+  return async () => {
+    const now = clock();
+    if (startedAt !== null && now - startedAt < maxMs) return;
+    if (startedAt !== null) console.warn('NEXUS automation: the last check never finished. Starting a new one.');
+    startedAt = now;
+    try { await job(); } finally { if (startedAt === now) startedAt = null; }
+  };
+}
+
+/** Metrics for the requested hours, averaged per node so that at most `limit` samples still cover the whole period. */
 export function listMetrics({ hours = 24, limit = 500 } = {}) {
   const cutoff = Date.now() - Math.max(1, Math.min(168, Number(hours) || 24)) * 3600000;
   const max = Math.max(1, Math.min(2000, Number(limit) || 500));
   let disk = [];
   try {
     const file = metricFile();
-    for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-2000)) {
+    for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
       try { disk.push(JSON.parse(line)); } catch { /* skip corrupt line */ }
     }
   } catch { /* no persisted samples yet */ }
   const all = [...disk, ...memoryMetrics]; const seen = new Set();
-  return all.filter(item => { const key = `${item.at}|${item.node}`; if (seen.has(key)) return false; seen.add(key); return Date.parse(item.at) >= cutoff; }).slice(-max);
+  const recent = all.filter(item => { const key = `${item.at}|${item.node}`; if (seen.has(key)) return false; seen.add(key); return Date.parse(item.at) >= cutoff; });
+  const byNode = Map.groupBy(recent.map(({ at, ...item }) => ({ time: Date.parse(at), ...item })).sort((a, b) => a.time - b.time), item => item.node);
+  return [...byNode].flatMap(([node, items]) => averageBuckets(items, Math.max(1, Math.floor(max / byNode.size)))
+    .map(({ time, ...item }) => ({ at: new Date(time).toISOString(), ...item, node })))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 function readAlertState() {
   try {
@@ -213,17 +241,21 @@ function readAlertHistory() {
   try { const parsed = JSON.parse(fs.readFileSync(alertHistoryFile(), 'utf8')); return Array.isArray(parsed) ? parsed : []; }
   catch { return [...memoryAlerts]; }
 }
+/** Keeps the newest 500, and older ones that are still going on. */
 function writeAlertHistory(alerts) {
-  memoryAlerts.splice(0, memoryAlerts.length, ...alerts);
-  try { atomicWriteJson(alertHistoryFile(), alerts.slice(-500)); } catch { /* in-memory fallback for demo/read-only runs */ }
+  const kept = alerts.filter((item, i) => i >= alerts.length - 500 || !item.resolvedAt);
+  memoryAlerts.splice(0, memoryAlerts.length, ...kept);
+  try { atomicWriteJson(alertHistoryFile(), kept); } catch { /* in-memory fallback for demo/read-only runs */ }
 }
+/** The newest alerts, plus every older one that is still going on. */
 export function listAlerts(limit = 100) {
+  const max = Math.max(1, Math.min(500, Number(limit) || 100));
   const disk = readAlertHistory();
   const seen = new Set();
   return [...disk, ...memoryAlerts].filter(item => {
     if (!item?.id || seen.has(item.id)) return false;
     seen.add(item.id); return true;
-  }).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, Math.max(1, Math.min(500, Number(limit) || 100)));
+  }).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).filter((item, i) => i < max || !item.resolvedAt);
 }
 export function acknowledgeAlert(id, at = new Date().toISOString()) {
   if (!safeId(id)) throw new Error('Invalid alert ID.');
@@ -342,17 +374,16 @@ export async function sendWebhook(url, event, fetchImpl = fetch, options = {}) {
 export async function evaluateThresholdAlerts({ node, cpu, memoryPercent, cpuThreshold = 90, memoryThreshold = 90, storageMetrics = [], storageThreshold = 90, webhookUrl = '', send = sendWebhook }) {
   const state = readAlertState(); const events = [];
   const checks = [
-    { metric: 'cpu', value: clamp(cpu), threshold: clamp(cpuThreshold), target: '' },
-    { metric: 'memory', value: clamp(memoryPercent), threshold: clamp(memoryThreshold), target: '' },
+    { metric: 'cpu', value: reading(cpu, 100), threshold: clamp(cpuThreshold), target: '' },
+    { metric: 'memory', value: reading(memoryPercent, 100), threshold: clamp(memoryThreshold), target: '' },
   ];
   for (const item of Array.isArray(storageMetrics) ? storageMetrics : []) {
     const target = String(item?.target || '').trim().slice(0, 96);
-    const value = Number(item?.value);
-    if (!target || !Number.isFinite(value)) continue;
-    checks.push({ metric: 'storage', value: clamp(value), threshold: clamp(item.threshold ?? storageThreshold), target });
+    if (target) checks.push({ metric: 'storage', value: reading(item.value, 100), threshold: clamp(item.threshold ?? storageThreshold), target });
   }
   for (const check of checks) {
     const { metric, value, threshold, target } = check;
+    if (value === null) continue; // no reading: neither raise nor resolve an alert
     const key = target ? `${node}:${metric}:${target}` : `${node}:${metric}`;
     const above = value >= threshold; const wasAbove = Boolean(state[key]);
     if (above && !wasAbove) {
@@ -360,7 +391,7 @@ export async function evaluateThresholdAlerts({ node, cpu, memoryPercent, cpuThr
       events.push(event);
       const history = readAlertHistory();
       history.push(event);
-      writeAlertHistory(history.slice(-500));
+      writeAlertHistory(history);
       if (webhookUrl) await send(webhookUrl, { ...event, acknowledgedAt: undefined }).catch(err => console.warn(`NEXUS webhook: ${err.message}`));
     } else if (!above && wasAbove) {
       const history = readAlertHistory();
@@ -369,7 +400,7 @@ export async function evaluateThresholdAlerts({ node, cpu, memoryPercent, cpuThr
         const index = history.findIndex(item => item.id === active.id);
         if (index >= 0) {
           history[index] = { ...history[index], resolvedAt: new Date().toISOString(), resolvedValue: value };
-          writeAlertHistory(history.slice(-500));
+          writeAlertHistory(history);
           if (webhookUrl) await send(webhookUrl, { type: 'threshold-resolved', node, metric, ...(target ? { target } : {}), value, threshold, alertId: active.id, at: history[index].resolvedAt }).catch(err => console.warn(`NEXUS webhook: ${err.message}`));
         }
       }
@@ -379,30 +410,56 @@ export async function evaluateThresholdAlerts({ node, cpu, memoryPercent, cpuThr
   writeAlertState(state); return events;
 }
 
+/** When a policy runs on the day of `now`. In spring the clocks skip an hour: a time in it moves forward with them instead of never coming. */
+function scheduledFor(policy, now) {
+  const [hours, minutes] = policy.time.split(':').map(Number);
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes);
+}
+/** Reads the file again before saving, so a change made on the page while Proxmox was answering is kept. */
+function recordRun(id, run) {
+  const items = readPolicies(); const policy = items.find(item => item.id === id);
+  if (policy) { Object.assign(policy, run); writePolicies(items); }
+}
+
 export async function runDueBackupPolicies({ now = new Date(), runBackup, demo = false, notify = async () => {} } = {}) {
-  const items = readPolicies(); const day = now.getDay();
-  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  const runKey = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${hhmm}`;
+  const day = now.getDay(); const minute = date => Math.floor(date.getTime() / 60_000);
+  const runKey = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   const results = [];
-  for (const policy of items) {
-    if (!policy.enabled || policy.time !== hhmm || !policy.days.includes(day) || policy.lastRunKey === runKey) continue;
-    policy.lastRunKey = runKey; policy.lastRunAt = now.toISOString(); policy.lastResult = 'running';
-    writePolicies(items);
+  for (const policy of readPolicies()) {
+    if (!policy.enabled || !policy.days.includes(day) || minute(scheduledFor(policy, now)) !== minute(now) || policy.lastRunKey === runKey) continue;
+    recordRun(policy.id, { lastRunKey: runKey, lastRunAt: now.toISOString(), lastResult: 'running', lastTask: null, lastOutcome: null });
     try {
       const result = demo ? { accepted: true, demo: true } : await runBackup({ node: policy.node, vmid: policy.vmid, storage: policy.storage, mode: policy.mode, compress: 'zstd' });
-      policy.lastResult = demo ? 'simulated' : 'accepted';
-      policy.lastTask = result?.task || null;
-      results.push({ id: policy.id, status: policy.lastResult, result });
+      const lastResult = demo ? 'simulated' : 'accepted';
+      recordRun(policy.id, { lastResult, lastTask: result?.task || null });
+      results.push({ id: policy.id, status: lastResult, result });
       try { await notify({ type: 'scheduled-backup-accepted', policy: policy.label, node: policy.node, vmid: policy.vmid, storage: policy.storage, demo }); }
       catch (notifyErr) { console.warn(`NEXUS backup notify: ${notifyErr.message}`); }
     } catch (error) {
-      policy.lastResult = `failed: ${String(error.message || error).slice(0, 180)}`;
-      policy.lastTask = null;
-      results.push({ id: policy.id, status: 'failed', error: policy.lastResult });
-      try { await notify({ type: 'scheduled-backup-failed', policy: policy.label, node: policy.node, vmid: policy.vmid, error: policy.lastResult, demo: false }); }
+      const lastResult = `failed: ${String(error.message || error).slice(0, 180)}`;
+      recordRun(policy.id, { lastResult });
+      results.push({ id: policy.id, status: 'failed', error: lastResult });
+      try { await notify({ type: 'scheduled-backup-failed', policy: policy.label, node: policy.node, vmid: policy.vmid, error: lastResult, demo: false }); }
       catch (notifyErr) { console.warn(`NEXUS backup notify: ${notifyErr.message}`); }
     }
-    writePolicies(items);
   }
   return results;
+}
+
+const MAX_BACKUP_MS = 48 * 3_600_000; // stop asking about a task that Proxmox no longer knows
+const finishedTasks = new Set(); // report each failure once, even if the data folder can't be written
+
+/** "accepted" only means that a backup started. Ask Proxmox how it ended, keep the answer, and report a failure. */
+export async function checkStartedBackups({ now = new Date(), getTaskStatus, notify = async () => {} } = {}) {
+  const started = readPolicies().filter(policy => policy.lastResult === 'accepted' && policy.lastTask && !policy.lastOutcome && !finishedTasks.has(policy.lastTask) && now - Date.parse(policy.lastRunAt) < MAX_BACKUP_MS);
+  await Promise.all(started.map(async policy => {
+    const task = await getTaskStatus({ node: policy.node, upid: policy.lastTask }).catch(() => null); // asked again on the next tick
+    if (!task?.exitstatus) return;
+    const lastOutcome = String(task.exitstatus).slice(0, 180);
+    finishedTasks.add(policy.lastTask);
+    recordRun(policy.id, { lastOutcome });
+    if (lastOutcome === 'OK' || lastOutcome.startsWith('WARNINGS')) return;
+    try { await notify({ type: 'scheduled-backup-failed', policy: policy.label, node: policy.node, vmid: policy.vmid, storage: policy.storage, error: lastOutcome, demo: false }); }
+    catch (notifyErr) { console.warn(`NEXUS backup notify: ${notifyErr.message}`); }
+  }));
 }

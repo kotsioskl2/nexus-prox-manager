@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { api } from '../lib/api';
-import { formatDateTime } from '../lib/format';
+import { formatDateTime, pickPrimaryNode } from '../lib/format';
 import { Badge, Button, Card, EmptyState, SubTabs } from '../components/ui';
 import { BackupsTab } from './ops/BackupsTab';
 import { AutomationTab } from './ops/AutomationTab';
@@ -40,7 +40,9 @@ export function OperationsView({
   const guests = (overview?.resources || []).filter((r) => r.type === 'qemu' || r.type === 'lxc');
   const storages = (overview?.resources || []).filter((r) => r.type === 'storage');
   const nodes = (overview?.nodes || []).map((n) => n.node);
-  const primaryNode = nodes[0] || '';
+  const primaryNode = pickPrimaryNode(overview?.nodes)?.node || '';
+  // Refresh must also reload what the open tab fetched itself, not only the overview.
+  const [refreshKey, setRefreshKey] = useState(0);
 
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
@@ -124,7 +126,7 @@ export function OperationsView({
     return () => {
       cancelled = true;
     };
-  }, [tab, primaryNode]);
+  }, [tab, primaryNode, refreshKey]);
 
   const activeAlerts = (automation?.alerts || []).filter((a: any) => !a.resolvedAt && !a.acknowledgedAt);
   const showPbs = Boolean(status?.pbsConfigured || status?.demo || tab === 'pbs');
@@ -143,7 +145,14 @@ export function OperationsView({
             Backups, automatic schedules, server health, and activity history.
           </p>
         </div>
-        <Button variant="secondary" size="sm" onClick={onRefresh}>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            onRefresh();
+            setRefreshKey((k) => k + 1);
+          }}
+        >
           <RefreshCw className="w-3.5 h-3.5" /> Refresh
         </Button>
       </div>
@@ -153,7 +162,13 @@ export function OperationsView({
         onChange={onTabChange}
         tabs={[
           { id: 'backups', label: 'Backups' },
-          { id: 'automation', label: 'Schedules', badge: activeAlerts.length || automation?.policies?.length || undefined },
+          {
+            id: 'automation',
+            label: 'Schedules',
+            badge: activeAlerts.length
+              ? `${activeAlerts.length} alert${activeAlerts.length === 1 ? '' : 's'}`
+              : automation?.policies?.length || undefined,
+          },
           { id: 'system', label: 'Server Health' },
           ...(showPbs ? [{ id: 'pbs' as OpsTab, label: 'Backup Server' }] : []),
           { id: 'audit', label: 'History' },
@@ -165,6 +180,7 @@ export function OperationsView({
           guests={guests}
           storages={storages}
           primaryNode={primaryNode}
+          refreshKey={refreshKey}
           onRefresh={onRefresh}
           toast={toast}
           confirm={confirm}
@@ -178,6 +194,7 @@ export function OperationsView({
           guests={guests}
           storages={storages}
           primaryNode={primaryNode}
+          refreshKey={refreshKey}
           onReload={onReloadAutomation}
           toast={toast}
           confirm={confirm}
@@ -202,6 +219,7 @@ export function OperationsView({
           loading={pbsLoading}
           error={pbsError}
           nodes={nodes}
+          primaryNode={primaryNode}
           storages={storages}
           toast={toast}
           confirm={confirm}
@@ -218,6 +236,10 @@ export function OperationsView({
             </div>
           ) : audit.length ? (
             <div className="overflow-x-auto">
+              <p className="px-5 py-3 text-xs text-[var(--text-muted)]">
+                Up to the last 80 requests made through NEXUS. “accepted” means the request went through, not that the Proxmox job
+                behind it succeeded: see Activity for results.
+              </p>
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-[var(--border)] font-mono uppercase text-[var(--text-soft)] bg-slate-500/[0.06]">
                   <tr>

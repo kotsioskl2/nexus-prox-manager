@@ -5,6 +5,7 @@ import {
   Cpu,
   HardDrive,
   LayoutDashboard,
+  PackagePlus,
   RefreshCw,
   Search,
   Server,
@@ -17,7 +18,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { cn, isRunning } from '../lib/format';
+import { cn, isRunning, isTemplate } from '../lib/format';
 import type { Bookmark, DockerContainer, OpsTab, ProxmoxResource, ViewId } from '../types';
 
 interface PaletteItem {
@@ -65,6 +66,7 @@ export function CommandPalette({
     const base: PaletteItem[] = [
       { id: 'v-overview', group: 'Pages', label: 'Overview', hint: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" />, run: () => onNavigate('overview') },
       { id: 'v-compute', group: 'Pages', label: 'VMs & Containers', hint: 'Compute', icon: <Cpu className="w-4 h-4" />, run: () => onNavigate('compute') },
+      { id: 'v-templates', group: 'Pages', label: 'Templates', hint: 'Create a container · upload a template', icon: <PackagePlus className="w-4 h-4" />, run: () => onNavigate('templates') },
       { id: 'v-docker', group: 'Pages', label: 'Docker', hint: 'Containers & stacks', icon: <Box className="w-4 h-4" />, run: () => onNavigate('docker') },
       { id: 'v-storage', group: 'Pages', label: 'Storage', hint: 'Pools & runway', icon: <HardDrive className="w-4 h-4" />, run: () => onNavigate('storage') },
       { id: 'v-power', group: 'Pages', label: 'Power & Cost', hint: 'Cyprus EAC bill & UPS', icon: <Zap className="w-4 h-4" />, run: () => onNavigate('power') },
@@ -83,7 +85,7 @@ export function CommandPalette({
         id: `g-${r.type}-${r.vmid}`,
         group: 'Proxmox Guests',
         label: r.name || `${r.type.toUpperCase()} ${r.vmid}`,
-        hint: `${r.type.toUpperCase()} ${r.vmid} · ${r.status || 'unknown'}`,
+        hint: `${r.type.toUpperCase()} ${r.vmid} · ${isTemplate(r) ? 'template' : r.status || 'unknown'}`,
         icon: <Server className="w-4 h-4" />,
         run: () => onOpenGuest(r, 'summary'),
       }));
@@ -97,7 +99,8 @@ export function CommandPalette({
         icon: <Terminal className="w-4 h-4" />,
         run: () => onOpenGuest(r, 'console'),
       }));
-    const containers: PaletteItem[] = dockerContainers.slice(0, 20).map((c) => ({
+    // The first 20 keep the unfiltered list short; a search has to cover every container.
+    const containers: PaletteItem[] = (query.trim() ? dockerContainers : dockerContainers.slice(0, 20)).map((c) => ({
       id: `d-${c.id}`,
       group: 'Docker Containers',
       label: c.name,

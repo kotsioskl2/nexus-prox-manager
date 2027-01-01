@@ -1,6 +1,7 @@
 export type ViewId =
   | 'overview'
   | 'compute'
+  | 'templates'
   | 'docker'
   | 'storage'
   | 'power'
@@ -36,13 +37,13 @@ export interface StatusResponse {
   alertMemoryThreshold: number;
   alertStorageThreshold?: number;
   timezone?: string;
+  pveTimeoutMs?: number;
   trustProxy?: boolean;
   activeSessions?: number;
 }
 
 export interface NodeDetails {
   cpu?: number;
-  cpus?: number;
   cpuinfo?: { model?: string; cpus?: number; cores?: number; sockets?: number };
   memory?: { used?: number; total?: number; free?: number };
   swap?: { used?: number; total?: number };
@@ -107,6 +108,8 @@ export interface OverviewResponse {
   nodes: ProxmoxNode[];
   resources: ProxmoxResource[];
   tasks: ProxmoxTask[];
+  /** Why the task list is empty, when Proxmox refused it. */
+  tasksError?: string;
   fetchedAt: string;
   demo?: boolean;
 }
@@ -118,6 +121,19 @@ export interface RrdSample {
   used?: number | null;
   total?: number | null;
   usedPercent?: number | null;
+}
+
+/** Computed by the server from every raw Proxmox sample, before thinning them out for the chart. */
+export interface RrdSummary {
+  cpuAvgPercent: number | null;
+  cpuPeakPercent: number | null;
+  memoryAvgPercent: number | null;
+}
+
+export interface RrdResponse {
+  timeframe: string;
+  samples: RrdSample[];
+  summary?: RrdSummary;
 }
 
 export interface DiagnosticsCheck {
@@ -163,7 +179,8 @@ export interface AutomationPolicy {
   lastRunKey?: string | null;
   lastResult?: string | null;
   lastTask?: string | null;
-  lastOutcome?: string;
+  /** How Proxmox says the backup task ended; empty while it runs. */
+  lastOutcome?: string | null;
   lastMessage?: string;
   lastRunAt?: string | null;
 }
@@ -196,18 +213,12 @@ export interface ThresholdAlert {
 }
 
 export interface AutomationResponse {
+  /** How far the server's clock is ahead of UTC; an older server does not say. */
+  utcOffsetMinutes?: number;
   policies: AutomationPolicy[];
   maintenanceWindows: MaintenanceWindow[];
   alerts: ThresholdAlert[];
-  metrics: {
-    at: string;
-    node?: string;
-    cpu?: number;
-    memoryPercent?: number;
-    memoryUsed?: number;
-    memoryTotal?: number;
-    uptime?: number;
-  }[];
+  metrics?: { at: string; node?: string; cpu?: number; memoryPercent?: number }[];
   webhookConfigured?: boolean;
   webhookFormat?: string;
   thresholds?: { cpu?: number; memory?: number; storage?: number };
@@ -241,12 +252,15 @@ export interface DockerContainer {
   image: string;
   state: string;
   status?: string;
+  health?: string | null;
   composeProject?: string;
   ports?: { privatePort?: number; publicPort?: number; type?: string; ip?: string; display?: string }[] | string[];
 }
 
 export interface DockerStatus {
   available: boolean;
+  /** NEXUS did not answer, so nothing is known about Docker. */
+  failed?: boolean;
   name?: string;
   version?: string;
   apiVersion?: string;

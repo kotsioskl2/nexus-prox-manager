@@ -30,3 +30,7 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
     disconnect() {}
   } as any;
 }
+
+// jsdom can neither draw nor scroll, and would print an error each time.
+HTMLCanvasElement.prototype.getContext = () => null;
+window.scrollTo = () => {};

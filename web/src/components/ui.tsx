@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Copy, Info, X } from 'lucide-react';
+import { copyText } from '../lib/clipboard';
 import { cn } from '../lib/format';
 import type { ConfirmOptions, ToastItem } from '../types';
 
@@ -94,7 +95,7 @@ export function CardHeader({
   className?: string;
 }) {
   return (
-    <div className={cn('flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-4 mb-4', className)}>
+    <div className={cn('flex flex-wrap sm:flex-nowrap items-start justify-between gap-3 sm:gap-4 mb-4', className)}>
       <div className="min-w-0">
         {eyebrow && (
           <div className="font-mono text-[11px] font-medium uppercase tracking-[0.12em] accent-text mb-1">
@@ -223,6 +224,36 @@ export function Field({
       {children}
       {hint && <span className="text-[11px] font-normal text-[var(--text-soft)]">{hint}</span>}
     </label>
+  );
+}
+
+/** A button that copies text and says whether it worked. */
+export function CopyButton({ text, label = 'Copy' }: { text: string | (() => string); label?: string }) {
+  const [note, setNote] = useState('');
+  useEffect(() => {
+    if (!note) return;
+    const timer = window.setTimeout(() => setNote(''), 2500);
+    return () => window.clearTimeout(timer);
+  }, [note]);
+  return (
+    <Button
+      size="sm"
+      onClick={async () => setNote((await copyText(typeof text === 'string' ? text : text())) ? 'Copied' : 'Press and hold the text to copy it')}
+    >
+      {note === 'Copied' ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />} {note || label}
+    </Button>
+  );
+}
+
+/** A command for the Proxmox shell, ready to copy. */
+export function CommandBox({ command }: { command: string }) {
+  return (
+    <div className="space-y-2">
+      <pre className="dark-surface p-3 rounded-xl bg-[#10110f] border border-[var(--border-strong)] text-[11px] font-mono text-[#c9d6cb] whitespace-pre-wrap break-all max-h-52 overflow-y-auto">
+        {command}
+      </pre>
+      <CopyButton text={command} label="Copy command" />
+    </div>
   );
 }
 

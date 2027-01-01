@@ -7,12 +7,13 @@
   "energyEur": 0.1789,
   "networkEur": 0.0393,
   "fuelAdjEur": 0.0963,
-  "psoEur": 0.0005,
+  "psoEur": 0.00051,
   "resLevyEur": 0.005,
   "vatPct": 5,
   "fixedSupplyBiMonthly": 8.0,
   "fixedMeterBiMonthly": 0.94,
   "carbonGPerKwh": 505,
   "sourceLabel": "EAC Cyprus Tariff 01 (Dec 2026 — FAC 9.63 c/kWh, 5% VAT through Mar 31, 2027)",
-  "sourceUrl": "https://www.eac.com.cy/EN/RegulatedActivities/Supply/tariffs/Pages/Fuel-price-adjustment.aspx"
+  "sourceUrl": "https://www.eac.com.cy/EN/RegulatedActivities/Supply/tariffs/Pages/Fuel-price-adjustment.aspx",
+  "note": "For January 2027: psoEur becomes 0.00065 on 1 January (approved by CERA). EAC had not published January's fuel charge on 2026-12-31."
 }

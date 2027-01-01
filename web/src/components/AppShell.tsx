@@ -10,17 +10,20 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  PackagePlus,
   Palette,
   RefreshCw,
   Search,
   Settings,
   SlidersHorizontal,
+  Unplug,
   X,
   Zap,
 } from 'lucide-react';
-import { cn } from '../lib/format';
+import { cn, formatPercent } from '../lib/format';
 import { ACCENTS, SURFACES, type AccentId, type DensityMode, type SurfaceTheme } from '../lib/theme';
 import { BrandMark } from './LoginView';
+import { Button } from './ui';
 import type { StatusResponse, ViewId } from '../types';
 
 export interface ShellAlert {
@@ -30,9 +33,21 @@ export interface ShellAlert {
   severity?: 'warning' | 'critical' | 'info';
 }
 
+/** `lost` = the last refresh failed, so anything on screen is old. `paused` = you turned auto-refresh off. */
+export type ConnectionState = 'online' | 'paused' | 'connecting' | 'offline' | 'lost';
+
+export const CONNECTION_STYLE: Record<ConnectionState, { label: string; dot: string; ring: string }> = {
+  online: { label: 'Online', dot: 'bg-emerald-400', ring: 'shadow-[0_0_0_4px_rgba(52,211,153,0.16)]' },
+  paused: { label: 'Refresh paused', dot: 'bg-slate-400', ring: 'shadow-[0_0_0_4px_rgba(148,163,184,0.16)]' },
+  connecting: { label: 'Connecting…', dot: 'bg-amber-400', ring: 'shadow-[0_0_0_4px_rgba(251,191,36,0.16)]' },
+  offline: { label: 'Offline', dot: 'bg-rose-400', ring: 'shadow-[0_0_0_4px_rgba(251,113,133,0.16)]' },
+  lost: { label: 'No live data', dot: 'bg-rose-400', ring: 'shadow-[0_0_0_4px_rgba(251,113,133,0.16)]' },
+};
+
 const NAV_ITEMS: { id: ViewId; label: string; short: string; icon: React.ComponentType<{ className?: string }>; section: 'main' | 'more' }[] = [
   { id: 'overview', label: 'Overview', short: 'Home', icon: LayoutDashboard, section: 'main' },
   { id: 'compute', label: 'VMs & Containers', short: 'Compute', icon: Cpu, section: 'main' },
+  { id: 'templates', label: 'Templates', short: 'Templates', icon: PackagePlus, section: 'main' },
   { id: 'docker', label: 'Docker', short: 'Docker', icon: Box, section: 'main' },
   { id: 'storage', label: 'Storage', short: 'Storage', icon: HardDrive, section: 'main' },
   { id: 'power', label: 'Power & Cost', short: 'Power', icon: Zap, section: 'main' },
@@ -42,9 +57,14 @@ const NAV_ITEMS: { id: ViewId; label: string; short: string; icon: React.Compone
   { id: 'settings', label: 'Settings', short: 'Settings', icon: Settings, section: 'more' },
 ];
 
+/** The phone shows these at the bottom and everything else behind "More". */
+const BOTTOM_BAR: ViewId[] = ['overview', 'compute', 'docker', 'operations'];
+const MORE_VIEWS = NAV_ITEMS.map((item) => item.id).filter((id) => !BOTTOM_BAR.includes(id));
+
 const VIEW_TITLES: Record<ViewId, string> = {
   overview: 'Overview',
   compute: 'VMs & Containers',
+  templates: 'Templates',
   docker: 'Docker',
   storage: 'Storage',
   power: 'Power & Cost',
@@ -60,8 +80,8 @@ export function AppShell({
   status,
   version,
   nodeName,
-  nodeOnline,
-  connecting = false,
+  connection,
+  connectionProblem,
   guestCount,
   dockerCount,
   refreshing,
@@ -73,9 +93,10 @@ export function AppShell({
   surface,
   accent,
   density,
-  cpuPct = 0,
+  cpuPct = null,
   memPct = 0,
   alerts = [],
+  alertsNote = '',
   updateAvailable = false,
   latestVersion = '',
   onAcknowledgeAlert,
@@ -89,9 +110,9 @@ export function AppShell({
   status: StatusResponse | null;
   version: string;
   nodeName: string;
-  nodeOnline: boolean;
-  connecting?: boolean;
-  guestCount: number;
+  connection: ConnectionState;
+  connectionProblem?: { title: string; detail: string } | null;
+  guestCount: number | null;
   dockerCount: number | null;
   refreshing: boolean;
   refreshIntervalMs: number;
@@ -102,9 +123,11 @@ export function AppShell({
   surface: SurfaceTheme;
   accent: AccentId;
   density: DensityMode;
-  cpuPct?: number;
+  cpuPct?: number | null;
   memPct?: number;
   alerts?: ShellAlert[];
+  /** Why the alert list may be incomplete; empty when it is up to date. */
+  alertsNote?: string;
   updateAvailable?: boolean;
   latestVersion?: string;
   onAcknowledgeAlert?: (id: string) => void;
@@ -118,6 +141,7 @@ export function AppShell({
   const [alertsOpen, setAlertsOpen] = useState(false);
 
   const badgeCount = alerts.length + (updateAvailable ? 1 : 0);
+  const conn = CONNECTION_STYLE[connection];
 
   useEffect(() => {
     if (!moreOpen && !paletteMenuOpen && !alertsOpen) return;
@@ -233,25 +257,23 @@ export function AppShell({
         <div className="p-3 border-t border-[var(--border)] space-y-2">
           <div className="px-3 py-2.5 rounded-xl bg-[var(--panel-2)] border border-[var(--border)] space-y-2.5">
             <div className="flex items-center gap-2.5">
-              <span
-                className={cn(
-                  'w-2 h-2 rounded-full shrink-0',
-                  nodeOnline
-                    ? 'bg-emerald-400 shadow-[0_0_0_4px_rgba(52,211,153,0.16)]'
-                    : 'bg-amber-400 shadow-[0_0_0_4px_rgba(251,191,36,0.16)]'
-                )}
-              />
+              <span className={cn('w-2 h-2 rounded-full shrink-0', conn.dot, conn.ring)} />
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-[var(--text)] truncate">{nodeName || 'Proxmox'}</div>
                 <div className="text-[11px] text-[var(--text-soft)] truncate">
-                  {status?.demo ? 'Demo mode' : nodeOnline ? 'Live & online' : connecting ? 'Connecting…' : 'Offline'}
+                  {connection !== 'online' ? conn.label : status?.demo ? 'Demo mode' : 'Live & online'}
                 </div>
               </div>
             </div>
-            {nodeOnline && (
-              <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[var(--border)] font-mono text-[10px] text-[var(--text-soft)] tabular-nums">
+            {cpuPct !== null && (
+              <div
+                className={cn(
+                  'grid grid-cols-2 gap-2 pt-1.5 border-t border-[var(--border)] font-mono text-[10px] text-[var(--text-soft)] tabular-nums',
+                  connection === 'lost' && 'opacity-50'
+                )}
+              >
                 <div>
-                  <div className="flex justify-between mb-1"><span>CPU</span><span>{Math.round(cpuPct)}%</span></div>
+                  <div className="flex justify-between mb-1"><span>CPU</span><span>{formatPercent(cpuPct)}</span></div>
                   <div className="h-1 rounded-full bg-slate-500/20 overflow-hidden">
                     <div className="h-full accent-bar transition-all duration-500" style={{ width: `${Math.min(100, Math.max(0, cpuPct))}%` }} />
                   </div>
@@ -297,25 +319,8 @@ export function AppShell({
               <Search className="w-4 h-4" />
             </button>
             <span className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--panel)] text-xs text-[var(--text-muted)]">
-              <span
-                className={cn(
-                  'w-2 h-2 rounded-full',
-                  status?.demo
-                    ? 'bg-amber-400'
-                    : nodeOnline
-                    ? 'bg-emerald-400'
-                    : connecting
-                    ? 'bg-amber-400'
-                    : 'bg-rose-400'
-                )}
-              />
-              {status?.demo
-                ? 'Preview mode'
-                : nodeOnline
-                ? `Live · ${status?.host || 'Proxmox'}`
-                : connecting
-                ? 'Connecting…'
-                : 'Offline'}
+              <span className={cn('w-2 h-2 rounded-full', connection === 'online' && status?.demo ? 'bg-amber-400' : conn.dot)} />
+              {connection !== 'online' ? conn.label : status?.demo ? 'Preview mode' : `Live · ${status?.host || 'Proxmox'}`}
             </span>
             <div className="relative">
               <button
@@ -348,7 +353,7 @@ export function AppShell({
                         Alerts &amp; updates
                       </span>
                       <span className="text-[11px] text-[var(--text-muted)]">
-                        {badgeCount === 0 ? 'All calm' : `${badgeCount} item${badgeCount === 1 ? '' : 's'}`}
+                        {badgeCount ? `${badgeCount} item${badgeCount === 1 ? '' : 's'}` : alertsNote ? '' : 'All calm'}
                       </span>
                     </div>
                     {updateAvailable && (
@@ -368,7 +373,7 @@ export function AppShell({
                         </div>
                       </button>
                     )}
-                    {alerts.length > 0 ? (
+                    {alerts.length > 0 && (
                       <div className="space-y-2 max-h-64 overflow-y-auto">
                         {alerts.slice(0, 8).map((a) => (
                           <div
@@ -393,11 +398,12 @@ export function AppShell({
                           </div>
                         ))}
                       </div>
-                    ) : !updateAvailable ? (
+                    )}
+                    {(alertsNote || badgeCount === 0) && (
                       <div className="py-5 text-center text-xs text-[var(--text-muted)]">
-                        Everything looks calm — no active alerts.
+                        {alertsNote || 'Everything looks calm — no active alerts.'}
                       </div>
-                    ) : null}
+                    )}
                   </div>
                 </>
               )}
@@ -534,6 +540,23 @@ export function AppShell({
         </header>
 
         <main className="flex-1 w-full max-w-[1480px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-28 lg:pb-12">
+          {connectionProblem && (
+            <div
+              role="alert"
+              className="p-4 mb-6 rounded-2xl border border-rose-400/30 bg-rose-500/[0.07] flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <Unplug className="w-5 h-5 text-[var(--badge-red)] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[var(--text)]">{connectionProblem.title}</div>
+                  <div className="text-xs text-[var(--text-muted)] break-words mt-0.5">{connectionProblem.detail}</div>
+                </div>
+              </div>
+              <Button size="sm" disabled={refreshing} onClick={onRefresh}>
+                <RefreshCw className={cn('w-3.5 h-3.5', refreshing && 'animate-spin')} /> Retry
+              </Button>
+            </div>
+          )}
           {children}
         </main>
       </div>
@@ -544,7 +567,7 @@ export function AppShell({
         className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border)] bg-[var(--panel)]/95 backdrop-blur-lg pb-safe"
       >
         <div className="grid grid-cols-5 h-[62px] px-1">
-          {(['overview', 'compute', 'docker', 'operations'] as ViewId[]).map((id) => {
+          {BOTTOM_BAR.map((id) => {
             const item = NAV_ITEMS.find((i) => i.id === id)!;
             const Icon = item.icon;
             const active = view === id;
@@ -571,7 +594,7 @@ export function AppShell({
             onClick={() => setMoreOpen((v) => !v)}
             className={cn(
               'flex flex-col items-center justify-center gap-1 rounded-xl mx-0.5 my-1 text-[11px] font-medium transition-colors cursor-pointer',
-              moreOpen || ['storage', 'power', 'activity', 'services', 'settings'].includes(view)
+              moreOpen || MORE_VIEWS.includes(view)
                 ? 'text-cyan-300 bg-cyan-400/10'
                 : 'text-[var(--text-muted)]'
             )}
@@ -594,7 +617,7 @@ export function AppShell({
           >
             <div className="w-10 h-1 rounded-full bg-slate-500/35 mx-auto mb-4" />
             <div className="grid grid-cols-2 gap-2.5">
-              {(['storage', 'power', 'activity', 'services', 'settings'] as ViewId[]).map((id) => {
+              {MORE_VIEWS.map((id) => {
                 const item = NAV_ITEMS.find((i) => i.id === id)!;
                 const Icon = item.icon;
                 const active = view === id;

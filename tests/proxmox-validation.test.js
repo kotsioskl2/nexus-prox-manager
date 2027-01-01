@@ -82,6 +82,22 @@ test('provisioning capacity summarizes physical resources and guest commitments 
   assert.equal(capacity.configuredGuests, 3);
 });
 
+test('provisioning capacity leaves out templates, which never use CPU or memory', () => {
+  const capacity = normalizeProvisioningCapacity({ cpuinfo: { cpus: 8 }, memory: { total: 16 * 1024 ** 3, used: 6 * 1024 ** 3 } }, [
+    { type: 'qemu', node: 'prodesk', template: 0, maxcpu: 2, maxmem: 2 * 1024 ** 3 },
+    { type: 'qemu', node: 'prodesk', template: 1, maxcpu: 4, maxmem: 8 * 1024 ** 3 },
+  ], 'prodesk');
+  assert.equal(capacity.allocatedVcpu, 2);
+  assert.equal(capacity.allocatedMemoryBytes, 2 * 1024 ** 3);
+  assert.equal(capacity.configuredGuests, 1);
+});
+
+test('network inventory reads the VLAN number from the vlan-id field Proxmox returns', () => {
+  const [vlan, plain] = normalizeNetworkInventory([{ iface: 'eno1.20', type: 'vlan', 'vlan-id': '20', 'vlan-raw-device': 'eno1' }, { iface: 'vmbr0', type: 'bridge' }]);
+  assert.equal(vlan.vlanId, 20);
+  assert.equal(plain.vlanId, null);
+});
+
 test('network inventory preserves unknown active state instead of reporting a false DOWN status', () => {
   const [item] = normalizeNetworkInventory([{ iface: 'vmbr9', type: 'bridge' }]);
   assert.equal(item.active, null);
@@ -144,6 +160,24 @@ test('APT maintenance normalizer produces read-only package, repository and tran
   assert.equal(data.repositories[0].enabled, true);
   assert.equal(data.repositories[0].path, '/etc/apt/sources.list');
   assert.equal(data.history[0].command, 'apt-get upgrade');
+});
+
+
+test('APT maintenance normalizer reads the capitalized field names Proxmox returns', () => {
+  const data = normalizeAptMaintenance({
+    updates: [{ Package: 'pve-manager', Title: 'Proxmox Virtual Environment Management Tools', OldVersion: '9.1.1', Version: '9.1.4', Section: 'admin', Priority: 'optional', Arch: 'all', Origin: 'Proxmox' }],
+    repositories: { files: [{ path: '/etc/apt/sources.list.d/proxmox.sources', 'file-type': 'sources', repositories: [
+      { Enabled: 1, FileType: 'sources', Types: ['deb'], URIs: ['http://download.proxmox.com/debian/pve'], Suites: ['trixie'], Components: ['pve-no-subscription'] },
+      { Enabled: 0, FileType: 'sources', Types: ['deb'], URIs: ['https://enterprise.proxmox.com/debian/pve'], Suites: ['trixie'], Components: ['pve-enterprise'] },
+    ] }] },
+  }, 'prodesk');
+  assert.equal(data.updates[0].package, 'pve-manager');
+  assert.equal(data.updates[0].currentVersion, '9.1.1');
+  assert.equal(data.updates[0].availableVersion, '9.1.4');
+  assert.equal(data.updates[0].architecture, 'all');
+  assert.deepEqual(data.repositories.map(item => item.enabled), [true, false]);
+  assert.deepEqual(data.repositories[0].uris, ['http://download.proxmox.com/debian/pve']);
+  assert.deepEqual(data.repositories[0].components, ['pve-no-subscription']);
 });
 
 

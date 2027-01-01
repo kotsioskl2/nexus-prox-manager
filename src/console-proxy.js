@@ -104,7 +104,8 @@ function writeUpgradeFailure(socket, status, message) {
   socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${body.length}\r\nCache-Control: no-store\r\n\r\n${body}`);
 }
 
-function extractFirstFrame(buffer) {
+/** The first complete WebSocket frame in the buffer, or null while more bytes are needed. */
+export function extractFirstFrame(buffer, maxBytes = MAX_FIRST_FRAME_BYTES) {
   if (buffer.length < 2) return null;
   const first = buffer[0];
   const masked = (buffer[1] & 0x80) !== 0;
@@ -121,7 +122,7 @@ function extractFirstFrame(buffer) {
     length = Number(wide);
     offset += 8;
   }
-  if (length > MAX_FIRST_FRAME_BYTES) throw new Error('Proxmox terminal authentication frame exceeded the safety limit.');
+  if (length > maxBytes) throw new Error('A Proxmox terminal frame exceeded the safety limit.');
   let mask;
   if (masked) {
     if (buffer.length < offset + 4) return null;

@@ -1,5 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { api, setUnauthorizedHandler } from '../lib/api';
+import { NotNexusError, api, setUnauthorizedHandler } from '../lib/api';
+
+describe('api() behind a proxy', () => {
+  it.each([
+    ['an error page', '<html>502 Bad Gateway</html>', 502],
+    ['an empty error, as Caddy sends', '', 502],
+    ['a sign-in page', '<!doctype html><title>Sign in</title>', 200],
+  ])('does not take %s for an answer from NEXUS', async (_name, body, status) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, { status }));
+    await expect(api('/api/overview')).rejects.toBeInstanceOf(NotNexusError);
+  });
+});
 
 describe('api() 401 handling', () => {
   it('preserves wrong-password error on /api/auth/login without firing unauthorized handler', async () => {

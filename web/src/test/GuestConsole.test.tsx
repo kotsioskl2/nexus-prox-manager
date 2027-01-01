@@ -1,72 +1,67 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@xterm/xterm', () => ({
-  Terminal: class {
-    cols = 80;
-    rows = 24;
-    loadAddon() {}
-    open(el: HTMLElement) {
-      el.appendChild(document.createElement('div'));
-    }
-    onData() {}
-    onResize() {}
-    focus() {}
-    write() {}
-    writeln() {}
-    dispose() {}
-  },
-}));
-vi.mock('@xterm/addon-fit', () => ({
-  FitAddon: class {
-    fit() {}
-  },
-}));
+vi.mock('@xterm/xterm', () => import('./fakeTerminal'));
+vi.mock('@xterm/addon-fit', () => import('./fakeTerminal'));
 
+import { fakeApi } from './fakeApi';
+import { Terminal } from './fakeTerminal';
 import { GuestTerminal } from '../components/GuestConsole';
 
-describe('GuestTerminal', () => {
-  it('opens WebSocket with binary subprotocol and survives disconnect without React removeChild errors', async () => {
-    const wsInstances: { url: string; protocols: any; close: () => void; onclose: (() => void) | null }[] = [];
-    class FakeWS {
-      static OPEN = 1;
-      readyState = 1;
-      binaryType = 'arraybuffer';
-      onopen: (() => void) | null = null;
-      onmessage: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      onclose: (() => void) | null = null;
-      url: string;
-      protocols: any;
-      constructor(url: string, protocols?: any) {
-        this.url = url;
-        this.protocols = protocols;
-        wsInstances.push(this);
-        queueMicrotask(() => this.onopen?.());
-      }
-      send() {}
-      close() {
-        this.readyState = 3;
-        this.onclose?.();
-      }
-    }
-    vi.stubGlobal('WebSocket', FakeWS as any);
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ wsPath: '/api/console/ws?session=abc' }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-    );
+class FakeWS {
+  static OPEN = 1;
+  static last: FakeWS;
+  readyState = 1;
+  binaryType = 'arraybuffer';
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  sent: string[] = [];
+  constructor(public url: string, public protocols?: unknown) {
+    FakeWS.last = this;
+    queueMicrotask(() => this.onopen?.());
+  }
+  send(data: Uint8Array) {
+    this.sent.push(new TextDecoder().decode(data));
+  }
+  close() {
+    this.readyState = 3;
+    this.onclose?.();
+  }
+}
 
+describe('GuestTerminal', () => {
+  beforeEach(() => {
+    vi.stubGlobal('WebSocket', FakeWS);
+    fakeApi({ '/console': { wsPath: '/api/console/ws?session=abc' } });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('opens WebSocket with binary subprotocol and survives disconnect without React removeChild errors', async () => {
     render(<GuestTerminal node="pve" type="lxc" vmid={101} running serialPorts={[]} />);
     fireEvent.click(screen.getByRole('button', { name: /Connect/i }));
 
-    await waitFor(() => expect(screen.getByText('connected')).toBeInTheDocument());
-    expect(wsInstances[0].protocols).toBe('binary');
+    expect(await screen.findByText('connected')).toBeInTheDocument();
+    expect(FakeWS.last.protocols).toBe('binary');
 
     fireEvent.click(screen.getByRole('button', { name: /Disconnect/i }));
-    await waitFor(() => expect(screen.getByText('idle')).toBeInTheDocument());
+    expect(await screen.findByText('idle')).toBeInTheDocument();
     expect(screen.getByText(/Click Connect/)).toBeInTheDocument();
+  });
+
+  it("can connect by itself, hides Proxmox's OK and sends typed lines and keys", async () => {
+    render(<GuestTerminal node="pve" type="lxc" vmid={101} running serialPorts={[]} autoConnect />);
+    expect(await screen.findByText('connected')).toBeInTheDocument();
+    for (const data of ['OK', 'root@nexus:~# ', 'OK is fine here']) act(() => FakeWS.last.onmessage?.({ data }));
+    expect(Terminal.last.shown).toBe('root@nexus:~# OK is fine here');
+
+    fireEvent.change(screen.getByLabelText('Type into the terminal'), { target: { value: 'echo é' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ctrl+C' }));
+    Terminal.last.modes.applicationCursorKeysMode = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Up' }));
+    expect(FakeWS.last.sent.slice(-3)).toEqual(['0:8:echo é\r', '0:1:\x03', '0:3:\x1bOA']); // the length counts bytes
   });
 });

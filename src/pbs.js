@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import https from 'node:https';
 import { config } from './config.js';
+import { connectionError } from './net.js';
 
 const MAX_DATASTORES = 25;
 const MAX_SNAPSHOTS_PER_STORE = 250;
 const MAX_TASKS = 60;
-const ALLOWED_TASK_TYPES = new Set(['backup', 'verify', 'restore', 'prune', 'gc', 'sync', 'garbage-collection']);
+// PBS names scheduled verification "verificationjob" and GC "garbage_collection".
+const BACKUP_TASK_TYPE = /verif|backup|restore|prune|garbage|gc|sync/i;
 
 function pbsRequest(path, { includeEnvelope = false } = {}) {
   return new Promise((resolve, reject) => {
@@ -23,6 +25,7 @@ function pbsRequest(path, { includeEnvelope = false } = {}) {
     const request = https.request(target, options, response => {
       let raw = '';
       response.setEncoding('utf8');
+      response.on('error', error => reject(connectionError(error, 'Proxmox Backup Server')));
       response.on('data', chunk => {
         raw += chunk;
         if (Buffer.byteLength(raw) > 5 * 1024 * 1024) request.destroy(new Error('PBS API response exceeded the 5 MB safety limit.'));
@@ -30,7 +33,11 @@ function pbsRequest(path, { includeEnvelope = false } = {}) {
       response.on('end', () => {
         let parsed;
         try { parsed = raw ? JSON.parse(raw) : {}; }
-        catch { return reject(new Error(`PBS returned non-JSON data (HTTP ${response.statusCode}).`)); }
+        catch {
+          // PBS sends its own errors ("permission check failed") as plain text; markup comes from a proxy in between.
+          const reason = (response.statusCode || 500) >= 400 && !raw.trim().startsWith('<') ? raw.trim().slice(0, 300) : '';
+          return reject(new Error(reason ? `PBS API error: ${reason}` : `PBS returned non-JSON data (HTTP ${response.statusCode}).`));
+        }
         if ((response.statusCode || 500) < 200 || (response.statusCode || 500) >= 300) {
           return reject(new Error(`PBS API error: ${parsed?.message || `HTTP ${response.statusCode}`}`));
         }
@@ -38,7 +45,7 @@ function pbsRequest(path, { includeEnvelope = false } = {}) {
       });
     });
     request.on('timeout', () => request.destroy(new Error('Timed out connecting to Proxmox Backup Server.')));
-    request.on('error', reject);
+    request.on('error', error => reject(connectionError(error, 'Proxmox Backup Server')));
     request.end();
   });
 }
@@ -130,10 +137,7 @@ export function normalizePbsInventory({ version, nodeStatus, datastores, datasto
     outdatedAfterDays: finite(job?.['outdated-after'] ?? job?.outdated_after),
   })).filter(job => job.id || job.store).slice(0, 100);
 
-  const recentTasks = asArray(tasks).filter(task => {
-    const type = String(task?.worker_type || task?.type || '').toLowerCase();
-    return ALLOWED_TASK_TYPES.has(type) || /verify|backup|restore|prune|gc|sync/i.test(type);
-  }).map(task => ({
+  const recentTasks = asArray(tasks).filter(task => BACKUP_TASK_TYPE.test(String(task?.worker_type || task?.type || ''))).map(task => ({
     type: String(task?.worker_type || task?.type || 'task'),
     id: String(task?.worker_id || task?.id || ''),
     status: String(task?.status || (task?.endtime ? 'finished' : 'running')),
@@ -207,6 +211,10 @@ export async function getPbsInventory() {
     read('/config/verify'),
     read('/nodes/localhost/tasks?limit=100&start=0'),
   ]);
+  // PBS answered nothing at all (offline, wrong token): say so instead of returning an inventory that looks empty.
+  if ([version, nodeStatus, datastoresResponse, verifyJobsResponse, tasksResponse].every(reply => reply?._error)) {
+    throw new Error(version._error);
+  }
   const datastores = asArray(datastoresResponse);
   const errors = {
     version: version?._error,
@@ -225,7 +233,7 @@ export async function getPbsInventory() {
       read(`/admin/datastore/${encoded}/status`),
       read(`/admin/datastore/${encoded}/snapshots`),
     ]);
-    const detailError = [status?._error, snapshots?._error].filter(Boolean).join(' · ');
+    const detailError = [...new Set([status?._error, snapshots?._error].filter(Boolean))].join(' · ');
     if (detailError) errors.datastoreDetails[store] = detailError;
     return {
       store,
@@ -272,7 +280,8 @@ export function normalizePbsTaskDetail(upid, statusResponse, logResponse, errors
 
 export async function getPbsTaskDetail(upid) {
   const value = String(upid || '');
-  if (!/^UPID:[A-Za-z0-9._:@!+~-]+:$/.test(value) || value.includes('..')) {
+  // PBS writes a ":" inside a job's name as "\x3a".
+  if (!/^UPID:[A-Za-z0-9._:@!+~\\-]+:$/.test(value) || value.includes('..')) {
     throw new Error('Invalid PBS task identifier.');
   }
   const encoded = encodeURIComponent(value);

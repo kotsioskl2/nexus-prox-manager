@@ -8,14 +8,15 @@ import { collectDiagnostics } from './diagnostics.js';
 import { createSession, clearSessionCookie, destroySession, isAuthenticated, verifyPassword, revokeAllSessions, sessionStats } from './auth.js';
 import { demoOverview } from './demo.js';
 import { getPbsInventory, getPbsTaskDetail, normalizePbsTaskDetail } from './pbs.js';
-import { getOverview, getClusterHealth, performPowerAction, testConnection, getNodeInventory, getNodeMaintenance, getNodeFirewallInventory, getNodeSdnInventory, getNodeRrd, getStorageRrd, getResourceRrd, getResourceDetails, validateResourceSettings, updateResourceSettings, createResourceSnapshot, getTaskDetails, runNodeBackup, rollbackResourceSnapshot, cloneResource, validateCloneInput, listNodeBackups, restoreGuestBackup, validateRestoreInput, getRestorePreflight, getProvisioningCatalog, validateCreateGuestInput, createGuest, getBackupPreflight, createGuestTermproxy, createGuestVncProxy, restorePbsSnapshot, validatePbsRestoreInput } from './proxmox.js';
+import { getOverview, getClusterHealth, performPowerAction, testConnection, getNodeInventory, getNodeMaintenance, getNodeFirewallInventory, getNodeSdnInventory, getNodeRrd, getStorageRrd, getResourceRrd, getResourceDetails, validateResourceSettings, updateResourceSettings, createResourceSnapshot, getTaskDetails, getTaskStatus, runNodeBackup, rollbackResourceSnapshot, cloneResource, validateCloneInput, listNodeBackups, restoreGuestBackup, validateRestoreInput, getRestorePreflight, getProvisioningCatalog, validateCreateGuestInput, createGuest, getBackupPreflight, createGuestTermproxy, createGuestVncProxy, restorePbsSnapshot, validatePbsRestoreInput } from './proxmox.js';
 import { recordAudit, getAudit } from './audit.js';
 import { getDockerStatus, listDockerContainers, getDockerContainerDetails, performDockerAction, getDockerContainerLogs, streamDockerContainerLogs, listDockerImages, getDockerMaintenance, listDockerImageUpdates, validateDockerContainerConfiguration, updateDockerContainerConfiguration } from './docker.js';
 import { listComposeProjects, inspectComposeProject, runComposeProject, listComposeUpdateHistory } from './compose.js';
 import { planBackupRetention, buildRestorePreflight } from './backup-lifecycle.js';
 import { proxyGuestTerminal, proxyGuestVnc } from './console-proxy.js';
-import { listBackupPolicies, createBackupPolicy, updateBackupPolicy, deleteBackupPolicy, listMaintenanceWindows, createMaintenanceWindow, updateMaintenanceWindow, deleteMaintenanceWindow, runDueMaintenanceReminders, listMetrics, recordMetric, runDueBackupPolicies, evaluateThresholdAlerts, sendWebhook, detectWebhookFormat, listAlerts, acknowledgeAlert } from './automation.js';
+import { listBackupPolicies, createBackupPolicy, updateBackupPolicy, deleteBackupPolicy, listMaintenanceWindows, createMaintenanceWindow, updateMaintenanceWindow, deleteMaintenanceWindow, runDueMaintenanceReminders, listMetrics, recordMetric, runDueBackupPolicies, checkStartedBackups, oneAtATime, evaluateThresholdAlerts, sendWebhook, detectWebhookFormat, listAlerts, acknowledgeAlert } from './automation.js';
 import { listBookmarks, createBookmark, updateBookmark, deleteBookmark } from './bookmarks.js';
+import { createTemplateRoutes } from './template-routes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '../public');
@@ -25,10 +26,13 @@ let updateCheckCache = null;
 let updateCheckInFlight = null;
 let eacRateCache = null;
 let eacRateInFlight = null;
+let eacRateDownloaded = null;
 const eacTariffPath = path.resolve(__dirname, '../data/eac-tariff.json');
 try { appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')).version || appVersion; } catch { /* ignore */ }
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
 const MAX_BODY_BYTES = 16 * 1024;
+const MAX_IMPORT_BYTES = 1024 * 1024;
+const MAX_REQUEST_MS = 5 * 60 * 1000;
 const loginAttempts = new Map();
 const guestConsoleSessions = new Map();
 const pendingGuestConsoles = new Set();
@@ -72,7 +76,7 @@ function sendJson(res, status, value, headers = {}) {
   res.end(JSON.stringify(value));
 }
 
-function readJson(req) {
+function readJson(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -81,7 +85,7 @@ function readJson(req) {
       if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       size += buf.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         settled = true;
         const err = new Error('Request body is too large.');
         err.statusCode = 413;
@@ -163,7 +167,12 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+const templateRoutes = createTemplateRoutes({ sendJson, readJson });
+
 const server = http.createServer(async (req, res) => {
+  const timeLimit = setTimeout(() => { if (!req.complete) req.destroy(); }, MAX_REQUEST_MS);
+  timeLimit.unref();
+  req.once('close', () => clearTimeout(timeLimit));
   let url;
   try { url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`); }
   catch { return sendJson(res, 400, { error: 'Invalid request URL or Host header.' }); }
@@ -210,6 +219,8 @@ const server = http.createServer(async (req, res) => {
     if (!isAuthenticated(req)) return sendJson(res, 401, { error: 'Authentication required.' });
     if (!config.demo && req.method !== 'GET' && !sameOrigin(req)) return sendJson(res, 403, { error: 'A valid same-origin Origin header is required.' });
 
+    if (await templateRoutes({ req, res, url, pathname, unlimited: () => clearTimeout(timeLimit) })) return;
+
     if (pathname === '/api/diagnostics' && req.method === 'GET') {
       return sendJson(res, 200, collectDiagnostics());
     }
@@ -232,6 +243,7 @@ const server = http.createServer(async (req, res) => {
         alertMemoryThreshold: config.alertMemoryThreshold,
         alertStorageThreshold: config.alertStorageThreshold,
         timezone: config.timezone,
+        pveTimeoutMs: config.requestTimeoutMs,
         trustProxy: Boolean(config.trustProxy),
         activeSessions: config.demo ? 1 : sessionStats(),
       });
@@ -499,7 +511,7 @@ const server = http.createServer(async (req, res) => {
       };
       const force = url.searchParams.get('refresh') === '1';
       const now = Date.now();
-      const ttlMs = eacRateCache?.source === 'remote' ? 12 * 60 * 60 * 1000 : 10 * 60 * 1000;
+      const ttlMs = eacRateCache?.online ? 12 * 60 * 60 * 1000 : 10 * 60 * 1000;
       if (force || !eacRateCache || now - eacRateCache.checkedAt > ttlMs) {
         if (!eacRateInFlight) {
           eacRateInFlight = (async () => {
@@ -512,11 +524,14 @@ const server = http.createServer(async (req, res) => {
               const resp = await fetch('https://raw.githubusercontent.com/kotsioskl2/nexus-prox-manager/main/data/eac-tariff.json', { signal: AbortSignal.timeout(4000) });
               if (resp.ok) remoteData = validateTariff(await resp.json());
             } catch { /* offline fallback */ }
-            const chosen = remoteData || localData;
+            // Newest month wins: going offline, or a slow release, must not bring older rates back.
+            eacRateDownloaded = remoteData || eacRateDownloaded;
+            const useDownload = eacRateDownloaded && !(localData?.effectiveMonth > eacRateDownloaded.effectiveMonth);
             eacRateCache = {
               checkedAt: Date.now(),
-              source: remoteData ? 'remote' : localData ? 'bundled' : 'unavailable',
-              tariff: chosen,
+              online: Boolean(remoteData),
+              source: useDownload ? 'remote' : localData ? 'bundled' : 'unavailable',
+              tariff: useDownload ? eacRateDownloaded : localData,
             };
             return eacRateCache;
           })().finally(() => { eacRateInFlight = null; });
@@ -544,7 +559,7 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/import-state' && req.method === 'POST') {
       try {
-        const body = await readJson(req);
+        const body = await readJson(req, MAX_IMPORT_BYTES);
         const summary = {
           bookmarks: { imported: 0, skipped: 0 },
           backupPolicies: { imported: 0, skipped: 0 },
@@ -622,7 +637,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/automation' && req.method === 'GET') {
-      return sendJson(res, 200, { policies: listBackupPolicies(), maintenanceWindows: listMaintenanceWindows(), alerts: listAlerts(Number(url.searchParams.get('alertLimit') || 100)), webhookConfigured: Boolean(config.webhookUrl), webhookFormat: config.webhookUrl ? detectWebhookFormat(config.webhookUrl, config.webhookFormat) : config.webhookFormat, metrics: listMetrics({ hours: Number(url.searchParams.get('hours') || 24), limit: 500 }) });
+      // utcOffsetMinutes: schedules follow the server's clock, which is not what TZ says when TZ is misspelled.
+      return sendJson(res, 200, { utcOffsetMinutes: -new Date().getTimezoneOffset(), policies: listBackupPolicies(), maintenanceWindows: listMaintenanceWindows(), alerts: listAlerts(Number(url.searchParams.get('alertLimit') || 100)), webhookConfigured: Boolean(config.webhookUrl), webhookFormat: config.webhookUrl ? detectWebhookFormat(config.webhookUrl, config.webhookFormat) : config.webhookFormat, metrics: listMetrics({ hours: Number(url.searchParams.get('hours') || 24), limit: 500 }) });
     }
 
     if (pathname === '/api/automation/maintenance-windows' && req.method === 'GET') {
@@ -876,7 +892,7 @@ const server = http.createServer(async (req, res) => {
       const [, id, action] = dockerActionMatch;
       try {
         const result = config.demo ? { accepted: true, id, action, demo: true } : await performDockerAction({ id, action });
-        recordAudit({ action: `docker.${action}`, target: id, outcome: config.demo ? 'simulated' : 'accepted' });
+        recordAudit({ action: `docker.${action}`, target: id, outcome: config.demo ? 'simulated' : result.pending ? 'sent' : 'accepted', detail: result.pending ? 'Docker was still working on it when NEXUS stopped waiting.' : '' });
         return sendJson(res, 202, result);
       } catch (error) {
         recordAudit({ action: `docker.${action}`, target: id, outcome: 'rejected', detail: error.message });
@@ -1252,6 +1268,10 @@ const server = http.createServer(async (req, res) => {
   serveStatic(req, res, pathname);
 });
 
+// Node allows 5 minutes for a whole request, too short for a template sent from a phone. Every other request still gets
+// that limit, set where it arrives; headers keep Node's own limit of one minute.
+server.requestTimeout = 0;
+
 try {
   validateConfig();
 } catch (error) {
@@ -1260,22 +1280,16 @@ try {
 }
 
 
-let automationTickRunning = false;
 let lastMetricsMinute = '';
-async function automationTick() {
-  if (automationTickRunning) return;
-  automationTickRunning = true;
+const automationTick = oneAtATime(async () => {
   try {
     const now = new Date();
-    await runDueBackupPolicies({
-      now,
-      demo: config.demo,
-      runBackup: runNodeBackup,
-      notify: event => {
-        recordAudit({ action: event.type === 'scheduled-backup-failed' ? 'automation.backup.failed' : 'automation.backup.accepted', target: `${event.node || 'unknown'}/${event.vmid || ''}`, outcome: event.type === 'scheduled-backup-failed' ? 'failed' : (event.demo ? 'simulated' : 'accepted'), detail: event.policy || '' });
-        return config.webhookUrl ? sendWebhook(config.webhookUrl, event, fetch, { format: config.webhookFormat, telegramChatId: config.telegramChatId }).catch(error => console.warn(`NEXUS webhook: ${error.message}`)) : Promise.resolve();
-      },
-    });
+    const notify = event => {
+      recordAudit({ action: event.type === 'scheduled-backup-failed' ? 'automation.backup.failed' : 'automation.backup.accepted', target: `${event.node || 'unknown'}/${event.vmid || ''}`, outcome: event.type === 'scheduled-backup-failed' ? 'failed' : (event.demo ? 'simulated' : 'accepted'), detail: event.policy || '' });
+      return config.webhookUrl ? sendWebhook(config.webhookUrl, event, fetch, { format: config.webhookFormat, telegramChatId: config.telegramChatId }).catch(error => console.warn(`NEXUS webhook: ${error.message}`)) : Promise.resolve();
+    };
+    await runDueBackupPolicies({ now, demo: config.demo, runBackup: runNodeBackup, notify });
+    if (!config.demo) await checkStartedBackups({ now, getTaskStatus, notify });
     if (config.webhookUrl) {
       await runDueMaintenanceReminders({
         now,
@@ -1290,23 +1304,24 @@ async function automationTick() {
       lastMetricsMinute = minute;
       const overview = config.demo ? demoOverview() : await getOverview();
       for (const node of overview.nodes || []) {
+        // /nodes carries the same readings when /status failed; an offline node has none, and unknown must not become 0.
         const details = node.details || {};
-        const total = Number(details.memory?.total || 0);
-        const used = Number(details.memory?.used || 0);
-        const cpu = Number(details.cpu ?? node.cpu ?? 0) * 100;
-        const memoryPercent = total > 0 ? used / total * 100 : 0;
-        recordMetric({ node: node.node, cpu, memoryPercent, memoryUsed: used, memoryTotal: total, uptime: details.uptime || 0 });
+        const cpuFraction = details.cpu ?? node.cpu ?? null;
+        const total = details.memory?.total ?? node.maxmem ?? null;
+        const used = details.memory?.used ?? node.mem ?? null;
+        const cpu = cpuFraction === null ? null : cpuFraction * 100;
+        const memoryPercent = total > 0 && used !== null ? used / total * 100 : null;
+        if (cpu !== null || memoryPercent !== null) recordMetric({ node: node.node, cpu, memoryPercent, memoryUsed: used, memoryTotal: total, uptime: details.uptime ?? node.uptime });
         const storageMetrics = (overview.resources || []).filter(item => item.type === 'storage' && (item.node || node.node) === node.node).map(item => {
           const used = Number(item.used ?? item.disk ?? 0);
           const total = Number(item.total ?? item.maxdisk ?? 0);
-          return { target: item.storage || 'unknown-storage', value: total > 0 ? used / total * 100 : 0, threshold: config.alertStorageThreshold };
+          return { target: item.storage || 'unknown-storage', value: total > 0 ? used / total * 100 : null, threshold: config.alertStorageThreshold };
         }).filter(item => item.target !== 'unknown-storage');
         await evaluateThresholdAlerts({ node: node.node, cpu, memoryPercent, storageMetrics, cpuThreshold: config.alertCpuThreshold, memoryThreshold: config.alertMemoryThreshold, storageThreshold: config.alertStorageThreshold, webhookUrl: config.webhookUrl, send: (url, ev) => sendWebhook(url, ev, fetch, { format: config.webhookFormat, telegramChatId: config.telegramChatId }) });
       }
     }
   } catch (error) { console.warn(`NEXUS automation tick: ${error.message}`); }
-  finally { automationTickRunning = false; }
-}
+}, 10 * 60_000);
 
 server.on('upgrade', (req, socket, head) => {
   socket.once('error', () => {});
