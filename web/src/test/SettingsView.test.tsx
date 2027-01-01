@@ -71,6 +71,14 @@ describe('SettingsView', () => {
     expect(screen.queryByText('Missing')).not.toBeInTheDocument();
   });
 
+  it('links to the source code, as the AGPL asks, and to all licenses', () => {
+    show({}, {});
+    const link = (name: RegExp) => screen.getByRole('link', { name }).getAttribute('href');
+    expect(link(/source code/)).toBe('https://github.com/kotsioskl2/nexus-prox-manager');
+    expect(link(/AGPL-3\.0/)).toBe('https://www.gnu.org/licenses/agpl-3.0.html');
+    expect(link(/libraries/)).toBe('/third-party-licenses.txt');
+  });
+
   it('reports diagnostics errors as errors', async () => {
     const toast = show({}, { '/api/diagnostics': { summary: { total: 1, passed: 0, warnings: 0, errors: 1 }, checks: [] } });
     fireEvent.click(screen.getByRole('button', { name: 'Run diagnostics' }));

@@ -520,6 +520,15 @@ export function SettingsView({
           </div>
         )}
       </Card>
+
+      <p className="text-xs text-[var(--text-soft)]">
+        © 2026–2027 kotsioskl2. NEXUS is free software under the{' '}
+        <a className="accent-text underline" href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noreferrer">AGPL-3.0 license</a>
+        {' '}and comes without any warranty. See its{' '}
+        <a className="accent-text underline" href="https://github.com/kotsioskl2/nexus-prox-manager" target="_blank" rel="noreferrer">source code</a>
+        {' '}and the{' '}
+        <a className="accent-text underline" href="/third-party-licenses.txt" target="_blank">licenses of the libraries it uses</a>.
+      </p>
     </div>
   );
 }

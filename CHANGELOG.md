@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.18.1 — NEXUS is free software — 2027-01-01
+
+- NEXUS now has a license: the GNU Affero General Public License, version 3. Anyone may use, change and share it. Whoever shares a changed version, or lets other people use one over a network, has to offer its source code under the same license.
+- The Settings page links to the source code, the license, and the licenses of the libraries and fonts that NEXUS is built with.
+
 ## 2.18.0 — Templates: containers without opening Proxmox — 2027-01-01
 
 ### New page: Templates

@@ -275,6 +275,16 @@ nexus-prox-manager/
 
 The automated backend test suite (`npm test`) runs on Linux (`ubuntu-latest` CI) against demo-mode HTTP requests, local mock-HTTPS fixtures, a local mock Docker Engine Unix socket, and a local Compose CLI stub. Five POSIX-only fixture tests (`tests/compose.test.js` and `tests/docker.test.js`) require Unix sockets, executable shell stubs and symlink permissions and do not pass natively on Windows. CI also runs React UI unit tests (`npm test` via Vitest inside `web/`), `shellcheck -S warning` on all repository shell scripts, `docker compose config --quiet`, and a `docker build -t nexus-ci:test .` smoke test. Automated tests do not verify compatibility with your live Proxmox VE host, PBS server, Docker daemon, storage layout or API token permissions; complete live verification on your Docker LXC using `./install.sh` and the checklist in [docs-ROADMAP.md](docs-ROADMAP.md).
 
+## License
+
+Copyright (C) 2026-2027 kotsioskl2
+
+NEXUS is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License, version 3, as published by the Free Software Foundation. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. The full text is in [LICENSE](LICENSE).
+
+In short: use, change and share NEXUS as you like. If you share a changed version, or let other people use one over a network, you have to offer them its source code under the same license.
+
+The bundled libraries and fonts keep their own licenses. Every build lists them in `web/dist/third-party-licenses.txt`, and the Settings page links to that list.
+
 ## Commercial distribution readiness
 
-See [COMMERCIAL_READINESS.md](COMMERCIAL_READINESS.md). No project-wide license is granted until an explicit license or EULA is approved and added. Run `./scripts/release-check.sh` on Linux/macOS to generate test, JavaScript/shell syntax, `web/` typecheck/build, dependency audit and CycloneDX SBOM evidence (root and `web/`). Tagged GitHub releases also publish `SHA256SUMS` alongside the `.zip` and `.tar.gz` archives.
+See [COMMERCIAL_READINESS.md](COMMERCIAL_READINESS.md) for what is left to do before NEXUS is sold. Run `./scripts/release-check.sh` on Linux/macOS to generate test, JavaScript/shell syntax, `web/` typecheck/build, dependency audit and CycloneDX SBOM evidence (root and `web/`). Tagged GitHub releases also publish `SHA256SUMS` alongside the `.zip` and `.tar.gz` archives.

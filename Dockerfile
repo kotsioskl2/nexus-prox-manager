@@ -13,7 +13,7 @@ RUN apk add --no-cache tzdata docker-cli docker-cli-compose \
   && chown node:node /data
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=8091 TZ=UTC
 WORKDIR /app
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json LICENSE ./
 COPY src ./src
 COPY data ./data
 COPY public ./public

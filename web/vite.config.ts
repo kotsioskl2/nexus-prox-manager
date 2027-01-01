@@ -28,6 +28,8 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     chunkSizeWarningLimit: 900,
+    // The bundled libraries ask for their licenses to be passed on. The Settings page links to this list.
+    license: { fileName: 'third-party-licenses.txt' },
     rollupOptions: {
       output: {
         manualChunks: {
