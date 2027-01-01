@@ -1,6 +1,6 @@
 # NEXUS release scope and 3.0 readiness
 
-**Current source release: 2.14.0**
+See [CHANGELOG.md](CHANGELOG.md) for the current release.
 
 NEXUS is a phone-first Proxmox and optional Docker management dashboard. The source has a broad feature set; the remaining work before 3.0 is primarily operational validation, edge-case hardening and documentation accuracy. A green automated suite is necessary, but it does not replace testing against the target Proxmox VE, PBS, Docker Engine and mobile browser.
 
@@ -11,6 +11,7 @@ NEXUS is a phone-first Proxmox and optional Docker management dashboard. The sou
 - Read-only cluster quorum, Corosync membership, HA state, SDN inventory, firewall posture, network interfaces, bridge/VLAN/bond details, disks/SMART and host package/repository visibility.
 - VM/LXC start, graceful shutdown and reboot; guest details, virtual NIC configuration, snapshots, feature-gated rollback, full clone and manual backup.
 - Guided VM creation from detected ISO files and unprivileged LXC creation from detected templates, with input validation and capacity preflight. New guests are stopped by default.
+- Templates page: Proxmox's template list with search, downloads, uploads and links, containers made in one step, and commands or scripts run inside them with live output.
 - Guest-scoped LXC terminal and QEMU serial terminal using self-hosted `@xterm/xterm` in the React UI (legacy `public/` fallback loads pinned xterm.js from jsDelivr with a plain-text fallback), plus a separate guest-scoped graphical QEMU console through a short-lived Proxmox VNC proxy and self-hosted `@novnc/novnc` `1.7.0`.
 - Per-node, per-guest and per-storage RRD history, threshold alerts and storage trend estimates.
 - Backup archive inventory, capacity preflight, non-destructive retention review, restore preflight and restore into a new guest ID only.
@@ -41,7 +42,7 @@ NEXUS is a phone-first Proxmox and optional Docker management dashboard. The sou
 
 These are not missing release blockers; they are intentionally outside NEXUS's supported scope unless a future project explicitly adds a carefully reviewed feature:
 
-- No Proxmox host shell or arbitrary command execution.
+- No Proxmox host shell and no commands on the Proxmox host. The Templates page runs commands only inside the containers it made.
 - No arbitrary Docker `exec` terminal. A mounted Docker socket is effectively root-equivalent on its Docker host; an unrestricted shell would materially increase the blast radius.
 - No guest deletion, Docker container/image/volume deletion, automated pruning or automated backup-retention deletion.
 - No disk formatting, storage-pool creation/destruction, host network/firewall editing or SDN configuration changes.
@@ -65,6 +66,7 @@ These are not missing release blockers; they are intentionally outside NEXUS's s
 ### Proxmox and recovery
 - [ ] Test guest start, graceful shutdown, reboot, snapshot, clone and creation against a disposable guest.
 - [ ] Test LXC terminal and QEMU serial terminal on a compatible PVE host.
+- [ ] On the Templates page, upload a template, create a container from it and run commands in it.
 - [ ] Test noVNC graphical console against a real VM and the target browser.
 - [ ] Complete a real manual backup and restore it into a new guest ID.
 - [ ] Complete a real PBS restore into a new guest ID and inspect the resulting task.

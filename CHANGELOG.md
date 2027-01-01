@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.18.0 — Templates: containers without opening Proxmox — 2027-01-01
+
+### New page: Templates
+- **Systems** and **Apps** list everything Proxmox offers under plain names such as "Debian 13" and "WordPress". **On your server** lists the files that are already there. The search looks through all three.
+- Upload a template from your phone or computer, or paste a link and let Proxmox download it. An upload goes straight on to Proxmox, so NEXUS needs no space for it. It survives slow Wi-Fi and a look at other pages, shows how long it still takes, and asks before it replaces a file.
+- A new container needs only a name and a size. NEXUS downloads the template if it has to, creates and starts the container, finds its address and runs your commands or a whole script in it. The server does the work, so your phone may go to sleep.
+- The output appears live. You can answer questions, move through menus with the arrow keys, stop, or correct the commands and run them again. Lines that failed and programs that are not installed are pointed out.
+- TurnKey apps get a button for the questions they ask before they work.
+- When Proxmox does not allow something yet, the page says what, and gives one line to paste into the Proxmox shell.
+- Proxmox before 9.1 does not let NEXUS type into containers. There, the page gives one line that runs your commands from the Proxmox shell.
+
+### Terminals and copying
+- **Fixed: the Copy buttons did nothing** when NEXUS was opened on plain http, which is how most home servers are opened.
+- Terminals on a phone have a row to type in and keys for Ctrl+C, Esc, Tab and the arrows. They no longer begin with a stray "OK".
+
+### Create guest
+- New containers allow nesting, which is Proxmox's own default and which current systems need to start properly.
+- The suggested ID also skips guests that NEXUS is not allowed to see.
+
 ## 2.17.2 — Processor details and a sturdier scheduler — 2027-01-01
 
 ### Processor

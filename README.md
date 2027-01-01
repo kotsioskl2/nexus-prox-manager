@@ -1,6 +1,6 @@
 # NEXUS — Proxmox Server Manager
 
-NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homelab. It runs beside Proxmox in its own Docker container on port `8091`; Proxmox remains the hypervisor and source of truth.
+NEXUS is a standalone, phone-first control centre for a Proxmox homelab. It runs beside Proxmox in its own Docker container on port `8091`; Proxmox remains the hypervisor and source of truth.
 
 ## Deployment assumptions
 
@@ -9,7 +9,7 @@ NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homel
 - NEXUS uses port `8091`; any separate Game Manager (e.g. port `8090`) is untouched.
 - `GAME_MANAGER_URL` is only an optional external launcher shortcut. No Game Manager source, scripts, databases, volumes or containers are included or changed.
 
-## What NEXUS 2.14.0 includes
+## What NEXUS includes
 
 ### Proxmox
 - Node health, CPU, memory, uptime, VM/LXC inventory, storage pools and recent task history.
@@ -26,6 +26,7 @@ NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homel
 - Manual guest backups, task status/log inspection, read-only backup capacity preflight, non-destructive retention review (never deletes archives automatically), restore preflight and restore to a **new guest ID** only.
 - Full clone of an existing guest to a new validated ID and name.
 - Guided QEMU VM creation from detected ISOs and unprivileged LXC creation from detected templates, with storage/bridge filtering, ID collision checks, RAM/vCPU/disk headroom preview, server-side disk-space preflight and stopped-by-default creation.
+- **Templates** page for containers without opening Proxmox: search Proxmox's own list of systems and TurnKey apps, download a template, upload one from a phone or computer, or let Proxmox fetch it from a link. One form then downloads (if needed), creates and starts the container, finds its address and runs your commands or script in it, with live output that you can answer, stop, correct and run again. When the NEXUS token lacks a right, the page names it and gives the line for the Proxmox shell.
 - Read-only storage, bridge/interface/bond/VLAN networking, host services, physical disks/SMART, package updates and APT repositories (where host and API permissions allow).
 - Optional separate Proxmox Backup Server (PBS) integration using its own HTTPS endpoint and API token: datastore capacity, snapshot inventory, verification state, verify-job schedules, freshness/coverage summaries, bounded task logs and guarded PBS snapshot restore through a matching PBS storage configured in Proxmox VE.
 
@@ -56,7 +57,7 @@ NEXUS (`2.14.0`) is a standalone, phone-first control centre for a Proxmox homel
 - Offline-ready React UI (`web/`) with self-hosted `@fontsource/inter`, `@fontsource/jetbrains-mono`, `@xterm/xterm`, and `@novnc/novnc` (`1.7.0`), offering a **Power & Cost** tab (see above), 6 calm accent palettes, Warm Dark/Carbon/Warm Paper surface themes, compact density mode, and tuned contrast variables for badges and Recharts graphs. *(Caveat: the legacy fallback UI in `public/` still references pinned CDN assets for xterm.js/noVNC and Google Fonts, and the optional `GET /api/update-check` endpoint makes a cached outbound request to GitHub when invoked.)*
 - Non-root container user (`node`), read-only root filesystem, dropped Linux capabilities, `json-file` log rotation and `no-new-privileges`.
 
-NEXUS deliberately does **not** expose a Proxmox host shell, arbitrary Docker `exec`, disk formatting, storage-pool creation/deletion, firewall/SDN/network editing, guest deletion, backup overwrite/auto-deletion, Docker container/volume deletion or automatic Compose rollback. See [docs-ROADMAP.md](docs-ROADMAP.md) and [docs-SECURITY.md](docs-SECURITY.md).
+NEXUS deliberately does **not** expose a Proxmox host shell (commands from the Templates page run only inside the containers it made), arbitrary Docker `exec`, disk formatting, storage-pool creation/deletion, firewall/SDN/network editing, guest deletion, backup overwrite/auto-deletion, Docker container/volume deletion or automatic Compose rollback. See [docs-ROADMAP.md](docs-ROADMAP.md) and [docs-SECURITY.md](docs-SECURITY.md).
 
 ## One-command installation and auto-update
 
@@ -180,6 +181,7 @@ To disable it later without affecting existing Docker workloads:
    - Snapshots: relevant snapshot privileges (rollback stays disabled until `ALLOW_SNAPSHOT_ROLLBACK=true`).
    - Backups: guest backup permissions plus space allocation on the target datastore.
    - Full cloning: `VM.Clone` on source, `VM.Allocate` on destination ID/pool, `Datastore.AllocateSpace` on target datastore and `SDN.Use` if applicable.
+   - Templates page: `Datastore.AllocateTemplate` and `Datastore.Audit` for the files, `Sys.AccessNetwork` on the node for downloads from a link; for new containers also `Datastore.AllocateSpace`, `SDN.Use`, `VM.Allocate`, `VM.Audit`, `VM.PowerMgmt`, `VM.Config.CPU`, `VM.Config.Disk`, `VM.Config.Memory`, `VM.Config.Network` and `VM.Config.Options`; and `VM.Console` to run commands in them. The page shows one line that grants whatever is missing; see [docs-SECURITY.md](docs-SECURITY.md) for what that means. Deleting template files needs `Datastore.Allocate`, which that line leaves out.
    - Package updates / SMART: corresponding host read privileges (`Sys.Modify` may be needed for pending package lists).
 
 ## Configuration reference
