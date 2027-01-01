@@ -1,3 +1,6 @@
+/** Containers made on the demo's Templates page. They last until NEXUS restarts. */
+export const demoGuests = [];
+
 export function demoOverview() {
   const now = Math.floor(Date.now() / 1000);
   return {
@@ -14,6 +17,7 @@ export function demoOverview() {
       { id: 'lxc/201', type: 'lxc', vmid: 201, name: 'nas-fileserver', node: 'prodesk', status: 'running', template: 0, cpu: 0.05, maxcpu: 1, mem: 320 * 1024 ** 2, maxmem: 512 * 1024 ** 2, disk: 3.1 * 1024 ** 3, maxdisk: 8 * 1024 ** 3, uptime: 9 * 86400 },
       { id: 'lxc/202', type: 'lxc', vmid: 202, name: 'docker-services', node: 'prodesk', status: 'running', template: 0, cpu: 0.22, maxcpu: 4, mem: 2.7 * 1024 ** 3, maxmem: 4 * 1024 ** 3, disk: 9.5 * 1024 ** 3, maxdisk: 19 * 1024 ** 3, uptime: 7 * 86400 },
       { id: 'lxc/203', type: 'lxc', vmid: 203, name: 'network-tools', node: 'prodesk', status: 'stopped', template: 0, cpu: 0, maxcpu: 1, mem: 0, maxmem: 512 * 1024 ** 2, disk: 1.2 * 1024 ** 3, maxdisk: 4 * 1024 ** 3, uptime: 0 },
+      ...demoGuests,
       { id: 'storage/prodesk/local-lvm', type: 'storage', storage: 'local-lvm', node: 'prodesk', plugintype: 'lvmthin', typeLabel: 'SSD test pool', content: 'images,rootdir', status: 'available', disk: 74 * 1024 ** 3, maxdisk: 220 * 1024 ** 3, used: 74 * 1024 ** 3, total: 220 * 1024 ** 3 },
     ],
     tasks: [

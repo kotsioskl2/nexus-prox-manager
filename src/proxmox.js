@@ -11,7 +11,7 @@ const finiteOrNull = (v) => (v === null || v === undefined || v === '') ? null :
 let cachedCaPath = '';
 let cachedCaMtimeMs = -1;
 let cachedCaPem = null;
-function getCaCert() {
+export function getCaCert() {
   if (!config.caFile) return null;
   const { mtimeMs } = fs.statSync(config.caFile);
   if (config.caFile !== cachedCaPath || mtimeMs !== cachedCaMtimeMs || !cachedCaPem) {
@@ -22,7 +22,21 @@ function getCaCert() {
   return cachedCaPem;
 }
 
-function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders = {}, includeEnvelope = false } = {}) {
+/** The parsed answer of Proxmox, or an error that says why it refused. */
+export function readAnswer(response, raw) {
+  const status = response.statusCode || 500;
+  let parsed;
+  try { parsed = raw ? JSON.parse(raw) : {}; }
+  catch { throw new Error(`Proxmox returned non-JSON data (HTTP ${response.statusCode}).`); }
+  if (status < 200 || status >= 300) {
+    // Some Proxmox versions give the reason ("Permission check failed (…)") only in the HTTP status line.
+    const detail = parsed?.errors ? JSON.stringify(parsed.errors) : (parsed?.message || `HTTP ${response.statusCode} ${response.statusMessage || ''}`.trim());
+    throw new Error(`Proxmox API error: ${detail}`);
+  }
+  return parsed;
+}
+
+export function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders = {}, includeEnvelope = false, timeoutMs = config.requestTimeoutMs } = {}) {
   return new Promise((resolve, reject) => {
     const target = new URL(`/api2/json${path}`, config.pveUrl);
     const headers = {
@@ -39,7 +53,7 @@ function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders =
     const options = {
       method,
       headers,
-      timeout: config.requestTimeoutMs,
+      timeout: timeoutMs,
       ...(config.caFile ? { ca: getCaCert() } : {}),
     };
     const request = https.request(target, options, (response) => {
@@ -60,15 +74,10 @@ function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders =
       });
       response.on('end', () => {
         if (exceeded) return;
-        let parsed;
-        try { parsed = raw ? JSON.parse(raw) : {}; }
-        catch { return reject(new Error(`Proxmox returned non-JSON data (HTTP ${response.statusCode}).`)); }
-        if ((response.statusCode || 500) < 200 || (response.statusCode || 500) >= 300) {
-          // Some Proxmox versions give the reason ("Permission check failed (…)") only in the HTTP status line.
-          const detail = parsed?.errors ? JSON.stringify(parsed.errors) : (parsed?.message || `HTTP ${response.statusCode} ${response.statusMessage || ''}`.trim());
-          return reject(new Error(`Proxmox API error: ${detail}`));
-        }
-        resolve(includeEnvelope ? parsed : parsed.data);
+        try {
+          const parsed = readAnswer(response, raw);
+          resolve(includeEnvelope ? parsed : parsed.data);
+        } catch (error) { reject(error); }
       });
     });
     request.on('timeout', () => request.destroy(new Error('Timed out connecting to Proxmox.')));
@@ -78,7 +87,7 @@ function pveRequest(path, { method = 'GET', body = null, headers: extraHeaders =
   });
 }
 
-function safeNodeName(value) {
+export function safeNodeName(value) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(value)) {
     throw new Error('Invalid Proxmox node name.');
   }
@@ -90,7 +99,7 @@ function safeResourceType(value) {
   return value;
 }
 
-function safeVmid(value) {
+export function safeVmid(value) {
   const id = Number(value);
   if (!Number.isInteger(id) || id < 100 || id > 999999999) throw new Error('Invalid VM/CT ID.');
   return id;
@@ -697,12 +706,17 @@ const TASK_LOG_LINES = 200;
 
 function taskPath({ node, upid }) {
   const safeNode = safeNodeName(node);
-  if (typeof upid !== 'string' || !/^UPID:[A-Za-z0-9+:.!_@-]{8,512}$/.test(upid)) throw new Error('Invalid task identifier.');
+  // A task that downloads a file carries the file's name, so any visible character may appear except a slash.
+  if (typeof upid !== 'string' || !/^UPID:[\x21-\x2e\x30-\x7e]{8,512}$/.test(upid)) throw new Error('Invalid task identifier.');
   return `/nodes/${safeNode}/tasks/${encodeURIComponent(upid)}`;
 }
 
 export async function getTaskStatus(task) {
   return pveRequest(`${taskPath(task)}/status`);
+}
+
+export async function stopTask(task) {
+  return pveRequest(taskPath(task), { method: 'DELETE' });
 }
 
 export async function getTaskDetails(task) {
@@ -961,7 +975,7 @@ function safePositiveInt(value, label, min, max) {
   if (!Number.isInteger(number) || number < min || number > max) throw new Error(`${label} must be a whole number between ${min} and ${max}.`);
   return number;
 }
-function safeStorageId(value) {
+export function safeStorageId(value) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(value)) throw new Error('Invalid storage identifier.');
   return value;
 }
@@ -988,7 +1002,7 @@ function safeSshPublicKeys(value) {
 
 function safeVolumeId(value, kind) {
   const prefix = kind === 'iso' ? 'iso' : 'vztmpl';
-  if (typeof value !== 'string' || value.length > 220 || !new RegExp(`^[a-zA-Z0-9._-]{1,64}:${prefix}/[a-zA-Z0-9._+()-]{1,140}$`).test(value)) {
+  if (typeof value !== 'string' || value.length > 220 || !new RegExp(`^[a-zA-Z0-9._-]{1,64}:${prefix}/[a-zA-Z0-9._+=~()-]{1,140}$`).test(value)) {
     throw new Error(`Select a valid Proxmox ${kind === 'iso' ? 'ISO image' : 'container template'}.`);
   }
   return value;
@@ -1018,11 +1032,12 @@ export function normalizeProvisioningCapacity(status, resources, node) {
 
 export async function getProvisioningCatalog(node) {
   const safeNode = safeNodeName(node);
-  const [storageItems, networkItems, resources, nodeStatus] = await Promise.all([
+  const [storageItems, networkItems, resources, nodeStatus, freeVmid] = await Promise.all([
     pveRequest(`/nodes/${safeNode}/storage`),
     pveRequest(`/nodes/${safeNode}/network`),
     pveRequest('/cluster/resources?type=vm'),
     pveRequest(`/nodes/${safeNode}/status`).catch(error => ({ _error: error.message })),
+    pveRequest('/cluster/nextid').catch(() => null), // also knows the guests this token may not see
   ]);
   const storage = (storageItems || []).filter(item => item && item.storage && item.active !== 0 && item.active !== false);
   const isoVolumes = [], templates = [];
@@ -1045,7 +1060,7 @@ export async function getProvisioningCatalog(node) {
   const bridges = (networkItems || []).filter(item => item.type === 'bridge' && item.iface && item.active !== 0).map(item => item.iface).filter(value => /^[a-zA-Z0-9._-]{1,32}$/.test(value));
   const usedIds = (resources || []).filter(item => item.vmid !== undefined).map(item => Number(item.vmid)).filter(Number.isInteger);
   const used = new Set(usedIds);
-  let nextVmid = 100;
+  let nextVmid = Number(freeVmid) || 100;
   while (used.has(nextVmid) && nextVmid < 999999999) nextVmid++;
   return {
     node,
@@ -1078,8 +1093,12 @@ export function validateCreateGuestInput(input) {
   const template = safeVolumeId(input.template, 'vztmpl');
   const sshPublicKeys = safeSshPublicKeys(input.sshPublicKeys);
   const rootPassword = safeLxcPassword(input.rootPassword);
-  if (!sshPublicKeys && !rootPassword) throw new Error('Provide an SSH public key or an initial LXC root password.');
-  return { node, type, vmid, name, cores, memory, diskGb, storage, bridge, template, sshPublicKeys, rootPassword, swap: safePositiveInt(input.swap ?? 512, 'Swap (MB)', 0, 16384) };
+  const rootShell = input.rootShell === true; // its terminal opens as root, so there is always a way in
+  if (!rootShell && !sshPublicKeys && !rootPassword) throw new Error('Provide an SSH public key or an initial LXC root password.');
+  return {
+    node, type, vmid, name, cores, memory, diskGb, storage, bridge, template, sshPublicKeys, rootPassword, rootShell,
+    swap: safePositiveInt(input.swap ?? 512, 'Swap (MB)', 0, 16384), nesting: input.nesting !== false, onboot: input.onboot === true,
+  };
 }
 
 export function validateStorageCapacity({ availableBytes, diskGb }) {
@@ -1116,10 +1135,26 @@ export async function createGuest(input) {
   const body = {
     vmid: guest.vmid, hostname: guest.name, ostemplate: guest.template, cores: guest.cores,
     memory: guest.memory, swap: guest.swap, rootfs: `${guest.storage}:${guest.diskGb}`,
-    net0: `name=eth0,bridge=${guest.bridge},ip=dhcp`, unprivileged: 1, onboot: 0, start: 0,
+    net0: `name=eth0,bridge=${guest.bridge},ip=dhcp`, unprivileged: 1, onboot: guest.onboot ? 1 : 0, start: 0,
+    ...(guest.nesting ? { features: 'nesting=1' } : {}), // Proxmox's own default for new containers; systemd needs it
+    ...(guest.rootShell ? { cmode: 'shell' } : {}),
     ...(guest.sshPublicKeys ? { 'ssh-public-keys': guest.sshPublicKeys } : {}),
     ...(guest.rootPassword ? { password: guest.rootPassword } : {}),
   };
-  const task = await pveRequest(`/nodes/${guest.node}/lxc`, { method: 'POST', body });
+  const task = await pveRequest(`/nodes/${guest.node}/lxc`, { method: 'POST', body, timeoutMs: Math.max(30_000, config.requestTimeoutMs) });
   return { accepted: true, task, guest: { node: guest.node, type: guest.type, vmid: guest.vmid, name: guest.name } };
+}
+
+/** Creates a container with the next free ID, or with the given one. */
+export async function createContainer({ vmid = null, ...guest }) {
+  for (let attempt = 1; ; attempt++) {
+    const id = vmid ?? Number(await pveRequest('/cluster/nextid'));
+    try {
+      const { task } = await createGuest({ ...guest, vmid: id });
+      return { task, vmid: id };
+    } catch (error) {
+      // Someone else can take the free ID between asking and creating.
+      if (vmid || attempt >= 3 || !/already (exists|in use)/i.test(error.message)) throw error;
+    }
+  }
 }

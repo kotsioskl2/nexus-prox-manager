@@ -16,6 +16,7 @@ import { planBackupRetention, buildRestorePreflight } from './backup-lifecycle.j
 import { proxyGuestTerminal, proxyGuestVnc } from './console-proxy.js';
 import { listBackupPolicies, createBackupPolicy, updateBackupPolicy, deleteBackupPolicy, listMaintenanceWindows, createMaintenanceWindow, updateMaintenanceWindow, deleteMaintenanceWindow, runDueMaintenanceReminders, listMetrics, recordMetric, runDueBackupPolicies, checkStartedBackups, oneAtATime, evaluateThresholdAlerts, sendWebhook, detectWebhookFormat, listAlerts, acknowledgeAlert } from './automation.js';
 import { listBookmarks, createBookmark, updateBookmark, deleteBookmark } from './bookmarks.js';
+import { createTemplateRoutes } from './template-routes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '../public');
@@ -31,6 +32,7 @@ try { appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../packag
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_IMPORT_BYTES = 1024 * 1024;
+const MAX_REQUEST_MS = 5 * 60 * 1000;
 const loginAttempts = new Map();
 const guestConsoleSessions = new Map();
 const pendingGuestConsoles = new Set();
@@ -165,7 +167,12 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+const templateRoutes = createTemplateRoutes({ sendJson, readJson });
+
 const server = http.createServer(async (req, res) => {
+  const timeLimit = setTimeout(() => { if (!req.complete) req.destroy(); }, MAX_REQUEST_MS);
+  timeLimit.unref();
+  req.once('close', () => clearTimeout(timeLimit));
   let url;
   try { url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`); }
   catch { return sendJson(res, 400, { error: 'Invalid request URL or Host header.' }); }
@@ -211,6 +218,8 @@ const server = http.createServer(async (req, res) => {
   if (pathname.startsWith('/api/')) {
     if (!isAuthenticated(req)) return sendJson(res, 401, { error: 'Authentication required.' });
     if (!config.demo && req.method !== 'GET' && !sameOrigin(req)) return sendJson(res, 403, { error: 'A valid same-origin Origin header is required.' });
+
+    if (await templateRoutes({ req, res, url, pathname, unlimited: () => clearTimeout(timeLimit) })) return;
 
     if (pathname === '/api/diagnostics' && req.method === 'GET') {
       return sendJson(res, 200, collectDiagnostics());
@@ -1258,6 +1267,10 @@ const server = http.createServer(async (req, res) => {
   }
   serveStatic(req, res, pathname);
 });
+
+// Node allows 5 minutes for a whole request, too short for a template sent from a phone. Every other request still gets
+// that limit, set where it arrives; headers keep Node's own limit of one minute.
+server.requestTimeout = 0;
 
 try {
   validateConfig();
